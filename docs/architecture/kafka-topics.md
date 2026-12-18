@@ -1,0 +1,129 @@
+# Kafka Topics and Event Contracts
+
+## Broker baseline
+
+- Broker: Kafka 3.8.0 API baseline through Confluent 7.8.0 container.
+- Replication factor: 1 local, production target >=3 when quorum nodes exist.
+- Minimum in-sync replicas: 1 local, production target 2.
+- Producer: acks=all, retries with bounded time, enable idempotence, unique event ID.
+- Consumers: explicit group IDs, manual commits, bounded retry and DLT.
+- Retention: 7 days ingestion/retry topics, 30 days DLT, configurable.
+- Tombstone: deletion can use a typed deletion event rather than Kafka tombstones.
+
+## Topic definitions
+
+| Topic | Partitions MVP | Key | Producer | Consumer | Semantics |
+|---|---:|---|---|---|---|
+| `document.ingestion.requested.v1` | 12 | `documentId` | platform outbox relay | document-worker | New/update/delete request |
+| `document.processing.completed.v1` | 12 | `documentId` | document-worker | platform-api observer/index reconciliation | Parsed/chunked metadata ready |
+| `document.index.completed.v1` | 12 | `documentId` | document-worker | platform-api observer/control plane | OpenSearch state result |
+| `document.index.requested.v1` | 12 | `documentId` | control plane/reindex | document-worker | Explicit reindex/reconciliation request |
+| `document.deleted.v1` | 12 | `documentId` | document-worker/platform | reconciliation/observer | Logical deletion confirmed |
+| `document.processing.retry.v1` | 12 | `documentId` | retry scheduler | document-worker | Bounded backoff retry |
+| `document.processing.dlq.v1` | 12 | `documentId` | document-worker | operator/control replay | Terminal processing failure |
+| `document.index.dlq.v1` | 12 | `documentId` | document-worker | operator/control replay | Terminal indexing failure |
+
+MVP can use 12 partitions on one local broker. The platform outbox only publishes ingestion; worker modules consume and emit completion. Separate completion/failed topics make ownership and replay visible.
+
+## Partition key
+
+The Kafka key is **always `documentId`** for these topics. Kafka key bytes are the stable ULID/UUID string. It serializes all versions for one document into one partition, but does not serialize independent documents. Event consumers must additionally compare `documentVersion`.
+
+## Envelope
+
+Every event uses a shared envelope:
+
+```json
+{
+  "schemaVersion": "1.0",
+  "eventId": "019...",
+  "eventType": "DocumentIngestionRequested",
+  "occurredAt": "2026-12-18T00:00:00Z",
+  "producer": "platform-api",
+  "correlationId": "019...",
+  "documentId": "019...",
+  "documentVersion": 1,
+  "contentHash": "sha256-hex",
+  "jobId": "019...",
+  "payload": {}
+}
+```
+
+CloudEvents-style metadata may be adopted only with a documented schema registry decision. `payload` is not a generic unvalidated map: Avro or JSON Schema with evolution rules will define each event type.
+
+## Event: DocumentIngestionRequested
+
+```json
+{
+  "operation": "UPSERT",
+  "title": "Example",
+  "source": "public-dataset",
+  "sourceUri": "https://...",
+  "mimeType": "text/plain",
+  "languageHint": "en",
+  "objectStorageKey": "documents/019.../v1/object",
+  "metadata": {"category":"example"},
+  "requestedAt": "2026-12-18T00:00:00Z"
+}
+```
+
+`UPSERT|DELETE|REINDEX`. Reindex events may omit source storage fields if a canonical version object exists.
+
+## Event: DocumentProcessingCompleted
+
+```json
+{
+  "chunkCount": 12,
+  "exactDuplicate": false,
+  "nearDuplicateOf": null,
+  "language":"en",
+  "chunkIds":["019..."],
+  "processingDurationMs": 145,
+  "embeddingModel":"sentence-transformers/all-MiniLM-L6-v2",
+  "embeddingDimension":384
+}
+```
+
+## Event: DocumentIndexCompleted
+
+```json
+{
+  "indexAlias":"documents-read",
+  "indexGeneration":"documents-v20261218-0001",
+  "chunksIndexed":12,
+  "deleted":false,
+  "completedAt":"2026-12-18T00:00:00Z"
+}
+```
+
+## Event: terminal failure
+
+DLT payload is the original envelope plus:
+
+```json
+{
+  "failure":{"component":"document-worker","stage":"PDF_PARSE","code":"PARSE_TIMEOUT","message":"safe summary","attempt":5,"retryable":false,"occurredAt":"..."}
+}
+```
+
+Store stack traces in logs, not in Kafka, and never include secrets or raw document content.
+
+## Delivery and retry
+
+- First attempt immediate.
+- Retry schedule: 1s, 5s, 30s, 2m, 10m with bounded jitter (MVP maximum 5 attempts).
+- Retry topic retains original `eventId`, key and payload.
+- Terminal event goes to DLT after attempt limit.
+- Manual replay uses a new `jobId`/attempt but the same immutable `eventId`? Replay creates a new event ID because it is a new occurrence; idempotency also checks document/version receipt. This distinction must be preserved.
+- Offset commit occurs after the consumer has written its receipt and side effect, or after explicitly deciding an old duplicate is ignored.
+
+## Idempotency rules
+
+Before processing, the consumer checks `(consumerGroup, eventId)` in PostgreSQL. If present, it acknowledges and commits. Otherwise it loads the canonical document version. Stale version is a no-op receipt, not a failure. For transactionally consistent PostgreSQL/OpenSearch side effects, the worker writes a receipt and processing state. OpenSearch state is still reconciled externally because distributed atomicity is impossible without XA.
+
+## Schema evolution
+
+- Backward-compatible field additions are preferred.
+- Required fields are not removed or changed in place.
+- Topics carry a major version.
+- A breaking event creates a new topic version, a dual-read transition period and replay/reconciliation plan.

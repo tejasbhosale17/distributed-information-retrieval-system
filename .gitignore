@@ -1,0 +1,37 @@
+# IDE files
+.idea/
+*.iml
+.vscode/
+
+# Java
+target/
+*.class
+*.jar
+!**/.mvn/wrapper/maven-wrapper.jar
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+
+# Logs
+*.log
+logs/
+
+# Local infrastructure data
+data/
+volumes/
+
+# Operating system
+.DS_Store
+Thumbs.db
+
+# Downloaded datasets
+benchmarks/datasets/downloads/

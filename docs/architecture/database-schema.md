@@ -1,0 +1,210 @@
+# PostgreSQL Database Schema
+
+## Ownership
+
+The `platform-api` service owns all PostgreSQL tables and database migrations. The Python worker may read canonical metadata only through a documented database view or API or may use a narrow worker projection. To avoid coupling, worker write operations should be limited to durable processing receipts and canonical status updates exposed through an API/integration boundary once implemented.
+
+## Tables
+
+### `documents`
+
+```sql
+CREATE TABLE documents (
+  id UUID PRIMARY KEY,
+  tenant_id UUID NULL,
+  title VARCHAR(500) NOT NULL,
+  source VARCHAR(200) NOT NULL,
+  source_uri TEXT NULL,
+  current_version INTEGER NOT NULL DEFAULT 1,
+  latest_completed_version INTEGER NULL,
+  latest_indexed_version INTEGER NULL,
+  status VARCHAR(30) NOT NULL,
+  deleted_at TIMESTAMPTZ NULL,
+  created_at TIMESTAMPTZ NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL
+);
+```
+
+MVP may remain single-tenant while preserving `tenant_id` for future isolation. It must be indexed and enforced at query time.
+
+### `document_versions`
+
+```sql
+CREATE TABLE document_versions (
+  id UUID PRIMARY KEY,
+  document_id UUID NOT NULL REFERENCES documents(id),
+  version INTEGER NOT NULL,
+  sha256 CHAR(64) NOT NULL,
+  mime_type VARCHAR(100) NOT NULL,
+  language_hint VARCHAR(20) NULL,
+  object_storage_key TEXT NOT NULL,
+  object_storage_etag VARCHAR(200) NULL,
+  size_bytes BIGINT NOT NULL,
+  metadata JSONB NOT NULL DEFAULT '{}',
+  content_hash_version VARCHAR(30) NOT NULL DEFAULT 'SHA256_V1',
+  near_duplicate_of UUID NULL,
+  processing_status VARCHAR(30) NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL,
+  UNIQUE(document_id, version),
+  UNIQUE(document_id, sha256)
+);
+```
+
+A duplicate content hash may create no new version when an identical update is accepted through ingestion-idempotency rules, but exact duplicate detection must remain deterministic. The final implementation decides whether this becomes no-op or a version containing a new object key.
+
+### `ingestion_jobs`
+
+```sql
+CREATE TABLE ingestion_jobs (
+  id UUID PRIMARY KEY,
+  document_id UUID NOT NULL REFERENCES documents(id),
+  document_version INTEGER NOT NULL,
+  job_type VARCHAR(30) NOT NULL,
+  state VARCHAR(30) NOT NULL,
+  attempt INTEGER NOT NULL DEFAULT 0,
+  lease_owner VARCHAR(200) NULL,
+  lease_expires_at TIMESTAMPTZ NULL,
+  next_attempt_at TIMESTAMPTZ NULL,
+  last_error_code VARCHAR(100) NULL,
+  last_error_message TEXT NULL,
+  created_at TIMESTAMPTZ NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL,
+  UNIQUE(document_id, document_version, id)
+);
+
+CREATE INDEX idx_jobs_claim ON ingestion_jobs(state, next_attempt_at, lease_expires_at);
+CREATE INDEX idx_jobs_document ON ingestion_jobs(document_id, document_version);
+```
+
+### `job_history`
+
+```sql
+CREATE TABLE job_history (
+  id BIGSERIAL PRIMARY KEY,
+  job_id UUID NOT NULL,
+  from_state VARCHAR(30) NULL,
+  to_state VARCHAR(30) NOT NULL,
+  reason VARCHAR(500) NULL,
+  attempt INTEGER NOT NULL,
+  occurred_at TIMESTAMPTZ NOT NULL
+);
+```
+
+### `outbox_events`
+
+```sql
+CREATE TABLE outbox_events (
+  id UUID PRIMARY KEY,
+  event_type VARCHAR(150) NOT NULL,
+  aggregate_type VARCHAR(50) NOT NULL,
+  aggregate_id UUID NOT NULL,
+  partition_key UUID NOT NULL,
+  document_version INTEGER NULL,
+  payload JSONB NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL,
+  published_at TIMESTAMPTZ NULL,
+  publish_attempt INTEGER NOT NULL DEFAULT 0,
+  next_publish_attempt_at TIMESTAMPTZ NULL,
+  last_error TEXT NULL
+);
+
+CREATE INDEX idx_outbox_pending ON outbox_events(published_at, next_publish_attempt_at, created_at);
+```
+
+The relay updates `published_at` only after broker acknowledgement and never deletes rows immediately in MVP. Purging is age-based after retention policy.
+
+### `processed_chunks`
+
+```sql
+CREATE TABLE processed_chunks (
+  id UUID PRIMARY KEY,
+  document_id UUID NOT NULL REFERENCES documents(id),
+  document_version INTEGER NOT NULL,
+  chunk_index INTEGER NOT NULL,
+  content TEXT NOT NULL,
+  token_count INTEGER NOT NULL,
+  embedding_model VARCHAR(200) NULL,
+  embedding_dimension INTEGER NULL,
+  created_at TIMESTAMPTZ NOT NULL,
+  UNIQUE(document_id, document_version, chunk_index)
+);
+```
+
+Raw chunk text may be stored for reconciliation and debugging. Storage limits, redaction and data retention are configurable.
+
+### `consumer_receipts`
+
+```sql
+CREATE TABLE consumer_receipts (
+  consumer_group VARCHAR(200) NOT NULL,
+  event_id UUID NOT NULL,
+  document_id UUID NOT NULL,
+  document_version INTEGER NOT NULL,
+  status VARCHAR(30) NOT NULL,
+  processed_at TIMESTAMPTZ NOT NULL,
+  PRIMARY KEY (consumer_group, event_id)
+);
+
+CREATE INDEX idx_receipts_document ON consumer_receipts(document_id, document_version);
+```
+
+A receipt is written for duplicate, stale and successful events so no event is retried for a side-effect already acknowledged.
+
+### `idempotency_requests`
+
+```sql
+CREATE TABLE idempotency_requests (
+  idempotency_key VARCHAR(128) NOT NULL,
+  tenant_id UUID NULL,
+  method VARCHAR(10) NOT NULL,
+  request_path VARCHAR(300) NOT NULL,
+  request_hash CHAR(64) NOT NULL,
+  response_status INTEGER NOT NULL,
+  response_body JSONB NULL,
+  created_at TIMESTAMPTZ NOT NULL,
+  expires_at TIMESTAMPTZ NOT NULL,
+  PRIMARY KEY (tenant_id, idempotency_key, method, request_path)
+);
+```
+
+If key and hash differ, return `409`. Response replay uses a stored 202/job representation. Retention 24 hours default.
+
+### `reconciliation_runs`
+
+```sql
+CREATE TABLE reconciliation_runs (
+  id UUID PRIMARY KEY,
+  trigger_type VARCHAR(30) NOT NULL,
+  state VARCHAR(30) NOT NULL,
+  started_at TIMESTAMPTZ NOT NULL,
+  completed_at TIMESTAMPTZ NULL,
+  missing_count INTEGER NOT NULL DEFAULT 0,
+  stale_count INTEGER NOT NULL DEFAULT 0,
+  extra_count INTEGER NOT NULL DEFAULT 0,
+  repaired_count INTEGER NOT NULL DEFAULT 0,
+  error_summary JSONB NULL
+);
+```
+
+## Job state machine
+
+Valid transitions:
+
+- `PENDING_UPLOAD -> PENDING_OUTBOX -> QUEUED -> PROCESSING -> INDEXING -> COMPLETED`
+- transient `RETRY_WAIT`, `REPLAY_REQUESTED`
+- terminal `FAILED`, `DELETED`, `CANCELLED`
+- `PENDING_OUTBOX -> RETRY_WAIT -> PENDING_OUTBOX`
+- `PROCESSING -> RETRY_WAIT -> PROCESSING`
+- `INDEXING -> RETRY_WAIT -> INDEXING`
+- `PROCESSING|INDEXING|RETRY_WAIT -> FAILED`
+- `COMPLETED -> REPLAY_REQUESTED -> QUEUED` for explicit reprocessing/reindex
+
+No transition is applied without append-only history, a reason and optimistic lock or atomic lease check.
+
+## Consistency constraints
+
+- document version and outbox event insert in one transaction.
+- status and job history transition in one transaction.
+- leases use `WHERE lease_owner=? AND lease_expires_at > ?` or conditional re-claim with expiry.
+- PostgreSQL foreign keys protect canonical ownership.
+- background reconciliation detects and repairs drift with OpenSearch.
