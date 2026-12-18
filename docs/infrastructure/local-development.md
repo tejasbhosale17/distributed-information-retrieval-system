@@ -94,6 +94,13 @@ The MinIO console is available at `http://localhost:9001`; use `MINIO_ROOT_USER`
 
 ## Validation status
 
+On 2026-12-18, the configured
+`minio/minio:RELEASE.2025-02-07T23-21-09Z` image could not be pulled from
+Docker Hub in this environment (`pull access denied`), and the corresponding
+Quay reference returned HTTP 401. The Compose stack has therefore not been
+fully started or verified here. A pre-existing local MinIO image is not
+evidence that the pinned Compose image is available.
+
 Compose syntax and merged-profile validation should be run with:
 
 ```powershell

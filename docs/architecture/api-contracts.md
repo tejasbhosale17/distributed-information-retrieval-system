@@ -24,6 +24,36 @@
 
 ## Platform API
 
+### Implemented ingestion behavior
+
+The current implementation provides the document endpoints below, but not the
+control, search or RAG endpoints in this planning document. Authentication uses
+OAuth2 bearer JWTs with a configured issuer and audience. Reads require
+`documents.read`; mutations require `documents.write`. The deployment is
+single-tenant: these scopes grant access to all documents, not just documents
+created by the same subject. Do not use this as a multi-tenant authorization
+model.
+
+`Idempotency-Key` is required on every mutation, must contain 1-128 visible
+ASCII characters and is scoped to the authenticated subject, HTTP method and
+path. A replay returns the original 202 body; a different request under the
+same key returns 409. Records currently have no automatic expiration.
+Requests containing `url` are rejected; network URL ingestion is not enabled.
+Bulk requests are atomic and `continueOnError: true` is rejected. Bulk accepts
+inline documents only. Multipart single-document create and update use a JSON
+part named `document` and binary part named `file`. Text, HTML, JSON and PDF
+are accepted; JSON is parsed for validity, and PDFs require a `%PDF-`
+signature. Content extraction and malware scanning are not implemented.
+Document IDs and job IDs are UUIDs. Updates always allocate a new version,
+even when the content hash matches an earlier version; idempotent replay of
+the same request does not allocate another version.
+
+An accepted request guarantees that the object upload returned success and
+metadata, job, idempotency response and outbox event committed in PostgreSQL.
+It does not guarantee Kafka publication, document processing, or search
+visibility. Status currently transitions from `PENDING_OUTBOX` to `QUEUED`
+after a Kafka acknowledgment. No worker exists to advance the job further.
+
 ### POST `/api/v1/documents`
 
 Accept inline text/JSON/HTML or a file/multipart upload. In MVP, one request creates or updates a new immutable version.
@@ -66,7 +96,9 @@ Response: `202`:
 }
 ```
 
-Maximum 100 documents and 100 MiB aggregate by default. Response `202` contains accepted/rejected sub-items and an array of job IDs.
+Maximum 100 documents and 100 MiB aggregate. Response `202` contains an
+`accepted` array of the single-document acceptance responses and an empty
+`rejected` array. The implementation rejects `continueOnError: true`.
 
 ### GET `/api/v1/documents/{id}`
 

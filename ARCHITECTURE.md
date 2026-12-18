@@ -6,6 +6,15 @@ This repository will implement a production-style, fault-tolerant distributed in
 
 This document describes the approved MVP architecture and planned extensions. It is an architecture artifact, not an implementation record.
 
+**Ingestion implementation note:** `services/platform-api` is the first
+Java Maven module. It uses Spring JDBC for explicit PostgreSQL transactions,
+advisory locks and outbox row locking rather than introducing JPA entities for
+this phase. Documents and tombstones receive immutable monotonically increasing
+versions, including updates whose bytes match an earlier version. URL fetching,
+distributed rate limiting, worker processing, and automated orphan-object
+collection are not implemented. See `PROJECT_STATUS.md` for validation and
+`docs/infrastructure/ingestion-service.md` for recovery procedures.
+
 ## 2. Architecture principles
 
 - **MVP before distribution:** deploy the smallest set of services that preserves independent scaling of ingestion, processing, and search.
@@ -204,13 +213,20 @@ Within one PostgreSQL transaction, `platform-api` writes:
 2. S3 object reference,
 3. an `outbox_events` row containing event ID, type, key, version and JSON payload.
 
-A relay polls unpublished rows, publishes to Kafka with the `documentId` key, and sets published metadata only after broker acknowledgement. Unpublished rows are retried with exponential backoff and an absolute/attempt limit. Kafka payloads include a schema version and event ID.
+A relay polls unpublished rows, publishes to Kafka with the `documentId` key,
+and sets published metadata only after broker acknowledgement. Failed
+publication is retried indefinitely with jittered exponential backoff capped
+at five minutes; operators must monitor pending outbox age and persistent
+errors. Kafka payloads include a schema version and event ID.
 
 Ingestion is considered accepted, not processed, after the 202 response.
 
 ## 8. Kafka delivery and idempotency
 
-Each document ID is the partition key for the document event family. This preserves event ordering per document without serializing unrelated documents.
+Each document ID is the partition key for the document event family. It places
+a document's records on the same partition for a fixed partition count, but
+ambiguous sends and retries can still produce out-of-version-order records.
+Consumers must compare versions and deduplicate event IDs.
 
 Consumers:
 

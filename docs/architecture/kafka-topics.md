@@ -27,7 +27,15 @@ MVP can use 12 partitions on one local broker. The platform outbox only publishe
 
 ## Partition key
 
-The Kafka key is **always `documentId`** for these topics. Kafka key bytes are the stable ULID/UUID string. It serializes all versions for one document into one partition, but does not serialize independent documents. Event consumers must additionally compare `documentVersion`.
+The Kafka key is **always `documentId`** for these topics. Kafka key bytes are
+the stable UUID string. Versions for one document go to the same partition
+while the topic's partition count and partitioner remain unchanged. The relay
+does not intentionally send a newer version while an earlier one is pending,
+but a timed-out send can complete after a retry or a newer event. Kafka orders
+records as appended, not necessarily by document version. Consumers must
+deduplicate by event ID and compare `documentVersion`; they must not assume
+strict application-version order across ambiguous sends, retries, or partition
+count changes.
 
 ## Envelope
 

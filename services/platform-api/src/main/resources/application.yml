@@ -1,0 +1,50 @@
+spring:
+  application:
+    name: platform-api
+  datasource:
+    url: ${DATABASE_URL:jdbc:postgresql://localhost:5432/retrieval}
+    username: ${DATABASE_USER:retrieval}
+    password: ${DATABASE_PASSWORD}
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: ${JWT_ISSUER_URI}
+          audiences: ${JWT_AUDIENCE}
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9094}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      acks: all
+      properties:
+        enable.idempotence: true
+        max.block.ms: 5000
+        delivery.timeout.ms: 10000
+        request.timeout.ms: 5000
+  servlet:
+    multipart:
+      max-file-size: 25MB
+      max-request-size: 26MB
+  jackson:
+    deserialization:
+      fail-on-unknown-properties: true
+logging:
+  structured:
+    format:
+      console: ecs
+ingestion:
+  storage:
+    endpoint: ${S3_ENDPOINT:http://localhost:9000}
+    bucket: ${DOCUMENTS_BUCKET:documents}
+    access-key: ${S3_ACCESS_KEY}
+    secret-key: ${S3_SECRET_KEY}
+    region: ${S3_REGION:us-east-1}
+  outbox:
+    topic: document.ingestion.requested.v1
+    poll-ms: 1000
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health

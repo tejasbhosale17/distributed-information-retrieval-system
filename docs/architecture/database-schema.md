@@ -1,5 +1,12 @@
 # PostgreSQL Database Schema
 
+The SQL below is the original target design, not an executable migration.
+The implemented ingestion-phase schema is defined by the versioned Flyway
+migration under `services/platform-api/src/main/resources/db/migration/`.
+In particular, idempotency is scoped by authenticated subject rather than
+nullable tenant ID, and content hashes are not unique per document: reverting
+to earlier content still creates a new immutable version.
+
 ## Ownership
 
 The `platform-api` service owns all PostgreSQL tables and database migrations. The Python worker may read canonical metadata only through a documented database view or API or may use a narrow worker projection. To avoid coupling, worker write operations should be limited to durable processing receipts and canonical status updates exposed through an API/integration boundary once implemented.

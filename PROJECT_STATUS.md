@@ -4,84 +4,103 @@ Last updated: 2026-12-18
 
 ## Current phase
 
-**Phase 1 — Architecture and Foundation** is in progress. The local infrastructure Compose foundation and operational documentation are implemented; startup and service connectivity remain unverified because the Docker Engine is unavailable in the current environment. No backend application code has been implemented.
-
-## Status legend
-
-- **Not started** — no implementation exists.
-- **Designed** — contracts and decisions are documented, code not present.
-- **In progress** — partial implementation exists.
-- **Complete** — implementation and relevant validation evidence exist.
-- **Blocked** — external prerequisite or unresolved decision prevents progress.
+The requested Java ingestion-service scope is implemented and verified against
+containerized PostgreSQL, Kafka and an available MinIO image. Phase 2 as
+originally planned remains **in progress**: URL ingestion, distributed rate
+limiting and complete local Compose runtime validation remain outstanding.
+Processing and indexing have not been implemented.
 
 ## Phase status
 
-| Phase | Status | Evidence / blocker |
+| Phase | Status | Notes |
 |---|---|---|
-| 1. Architecture and foundation | In progress | Development and benchmark Compose configurations validate; startup and connectivity are blocked by the unavailable Docker Engine |
-| 2. Document ingestion | Not started | Requires approved architecture first |
-| 3. Processing and indexing | Not started | Requires ingestion/outbox foundation |
-| 4. Keyword retrieval | Not started | Requires index data |
-| 5. Semantic and hybrid retrieval | Not started | Requires embeddings and index vectors |
-| 6. Control plane and reliability | Not started | Requires job model and consumers |
-| 7. Optional RAG | Not started | Advanced; core search is prerequisite |
-| 8. Observability and deployment | Not started | Compose and services must first exist |
-| 9. Benchmarking and documentation | Not started | Dataset and implementation results required |
+| 1. Architecture and foundation | In progress | Compose configurations validate; full stack startup remains unverified |
+| 2. Document ingestion | In progress | Requested ingestion scope implemented and tested; planned URL ingestion and distributed rate limiting remain unimplemented |
+| 3. Processing and indexing | Not started | No worker or indexing implementation |
+| 4. Keyword retrieval | Not started | No search implementation |
+| 5. Semantic and hybrid retrieval | Not started | No embeddings or hybrid search |
+| 6. Control plane and reliability | Not started | No replay, reconciliation or control API |
+| 7. Optional RAG | Not started | Optional extension |
+| 8. Observability and deployment | Not started | No application dashboards or Kubernetes deployment |
+| 9. Benchmarking | Not started | No performance or quality results claimed |
 
-## Capability status
+## Implemented ingestion capabilities
 
-| Area | Status | Notes |
-|---|---|---|
-| Java 21 environment | Available | Temurin 21.0.10 detected |
-| Python environment | Available | Python 3.11.9 detected |
-| Docker CLI | Available | Docker 29.9.2 client detected |
-| Docker Engine | Blocked | Docker API at `npipe:////./pipe/dockerDesktopLinuxEngine` unavailable; containers cannot be started or connectivity tested |
-| Docker Compose | Available | Compose v5.6.1 detected; development and benchmark configurations pass `config --quiet` |
-| Maven CLI | Not available in PATH | Maven Wrapper must be added in implementation |
-| Architecture | Designed | See `ARCHITECTURE.md` |
-| REST contract | Designed | See `docs/architecture/api-contracts.md` |
-| Kafka contract | Designed | See `docs/architecture/kafka-topics.md` |
-| Database contract | Designed | See `docs/architecture/database-schema.md` |
-| OpenSearch contract | Designed | See `docs/architecture/opensearch-index.md` |
-| Consistency/recovery | Designed | See architecture and implementation plan |
-| Application code | Not started | No application functionality implemented |
-| Test suite | Not started | No fabricated test claims |
-| Benchmarks | Not started | No performance numbers claimed |
-| Local infrastructure | In progress | Compose configuration, named volumes, health checks, bounded resources, Kafka topics, OpenSearch template/aliases and MinIO bucket initialization added; runtime not yet verified |
-| Kubernetes | Not started | Deferred until Compose and application services exist |
-
-## Files created or modified in this phase
-
-- `ARCHITECTURE.md` — complete MVP and advanced architecture proposal.
-- `IMPLEMENTATION_PLAN.md` — phase plan, tradeoffs and acceptance criteria.
-- `PROJECT_STATUS.md` — this status baseline.
-- `docs/architecture/` — detailed architecture contracts.
-- `docs/decisions/` — architecture decision records.
-- `compose.yaml` and `compose.benchmark.yaml` — development and optional benchmark resource profiles for infrastructure-only services.
-- `.env.example` — local environment variable template; actual `.env` remains ignored by Git.
-- `infrastructure/docker/` — Kafka, OpenSearch and MinIO initialization scripts plus Windows/WSL startup and shutdown scripts.
-- `infrastructure/docker/opensearch/index-template.json` — versioned OpenSearch mapping template.
-- `docs/infrastructure/local-development.md` — local setup, profile, security, persistence and connectivity documentation.
-
-## Known limitations
-
-- Maven is not currently available via `mvn` in PATH; implementation must include or use the Maven Wrapper.
-- Exact dependency patch releases may be changed if official compatibility/build validation finds conflicts.
-- Hardware and benchmark capacity are unknown and no benchmark target is guaranteed.
-- Docker Engine did not respond at the Docker Desktop Linux-engine named pipe. No container was started and no Kafka, PostgreSQL, OpenSearch, Redis or MinIO connectivity result is available.
-- Compose files pass CLI configuration validation; images were not pulled and initialization scripts, runtime health checks and service connectivity have not been verified because the Engine is unavailable.
-- Local Kafka is single-broker KRaft and OpenSearch is single-node with security disabled; this is not a production or high-availability deployment.
-- RAG, Kubernetes and full benchmark profiles are advanced and not MVP requirements.
-
-## Next step
-
-After the infrastructure foundation passes Compose and runtime validation, request review before proceeding to the next implementation phase. Do not implement backend application functionality as part of this infrastructure task.
+- Java 21 Spring Boot platform module and Maven 3.9.9 wrapper.
+- JSON and multipart create/update, atomic JSON bulk create, metadata/status
+  reads and versioned logical delete; mutations return 202 after database
+  commit.
+- Request validation, SHA-256, immutable versions and raw S3-compatible
+  storage. URL inputs are rejected rather than fetched.
+- Flyway PostgreSQL migrations, durable jobs and history, subject-scoped
+  idempotency, transactional outbox and Kafka publication with retries.
+- OAuth2 JWT issuer/audience verification, read/write scopes, structured errors
+  and correlation IDs. Authorization is single-tenant.
+- Recovery boundaries and local run instructions in
+  `docs/infrastructure/ingestion-service.md`.
 
 ## Validation results
 
-- Development profile: `docker compose --env-file .env.example -f compose.yaml --profile dev config --quiet` — passed.
-- Benchmark profile: `docker compose --env-file .env.example -f compose.yaml -f compose.benchmark.yaml --profile benchmark config --quiet` — passed.
-- OpenSearch index template JSON parsed successfully.
-- Git ignore check confirms `.env` is ignored and `.env.example` remains trackable.
-- Docker Engine startup/connectivity check — blocked: Docker API named pipe `npipe:////./pipe/dockerDesktopLinuxEngine` does not exist in this environment.
-- Consequently, container image pulls, startup health, topic/bucket initialization and PostgreSQL/Kafka/OpenSearch/Redis/MinIO connectivity remain untested.
+- `mvnw.cmd -B -ntp package` passed with **18 tests**, 0 failures, 0 errors
+  and 0 skipped: 5 service unit tests, 4 web/security tests and 9
+  Testcontainers integration tests.
+- The integration tests exercised PostgreSQL 16.6, Kafka Confluent 7.8.0 and
+  the locally cached MinIO image
+  `minio/minio@sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e`.
+  The run used `JAVA_TOOL_OPTIONS=-Dapi.version=1.44` and
+  `TEST_MINIO_IMAGE` set to that digest.
+- Tests covered sequential and concurrent idempotent requests, conflicting
+  keys, multipart upload, version preconditions, bulk rollback on storage
+  failure, Kafka publication, failed-send retry and deferred-version ordering.
+- The configured Compose MinIO release tag could not be pulled from Docker Hub
+  in this environment; the corresponding Quay reference returned 401.
+  Consequently the exact configured image and full Compose startup were not
+  validated.
+- Development and benchmark Compose configurations passed `config --quiet`.
+
+## Limitations and recovery
+
+- URL fetching and distributed rate limiting are not implemented. Enforce
+  request body and rate limits at a trusted ingress; the JSON body is parsed
+  before application content-size validation.
+- `continueOnError: true` is not supported. Bulk ingestion is atomic in
+  PostgreSQL but a failed bulk may leave unreferenced objects.
+- S3 and PostgreSQL are not atomic together. A failed or ambiguous upload or
+  database commit can leave an orphan object; inventory comparison and cautious
+  operator cleanup are required. No automated orphan sweeper exists.
+- Kafka delivery is at least once. A send timeout can lead to duplicates and
+  out-of-version-order records. Future consumers must deduplicate and enforce
+  document versions. The single-event relay retries indefinitely with bounded
+  backoff; outbox age needs operational monitoring.
+- Jobs stop at `QUEUED`: no processing worker, indexing, search, replay or
+  reconciliation has been implemented. Deletion creates a logical tombstone
+  but does not yet remove objects or search records.
+- Idempotency records have no automatic expiry. JWT scopes grant access to all
+  documents in this single-tenant deployment. Content extraction, malware
+  scanning and production infrastructure hardening are not implemented.
+- Maven CLI is not on PATH; use the wrapper. Local Kafka is single-broker and
+  OpenSearch is single-node, not a production or high-availability deployment.
+
+## Files created or modified for ingestion
+
+- `pom.xml`, `mvnw`, `mvnw.cmd`, `.mvn/wrapper/maven-wrapper.properties`.
+- `services/platform-api/pom.xml`, `src/main/resources/application.yml`,
+  `src/main/resources/db/migration/V1__ingestion.sql`.
+- `services/platform-api/src/main/java/com/retrieval/platform/PlatformApplication.java`.
+- `services/platform-api/src/main/java/com/retrieval/platform/ingestion/`:
+  `ApiErrorHandler.java`, `ApiException.java`, `BulkRequest.java`,
+  `CorrelationFilter.java`, `DocumentController.java`, `DocumentRequest.java`,
+  `InfrastructureConfiguration.java`, `IngestionService.java`,
+  `ObjectStorage.java`, `S3ObjectStorage.java`.
+- `services/platform-api/src/main/java/com/retrieval/platform/outbox/OutboxRelay.java`.
+- `services/platform-api/src/test/java/com/retrieval/platform/ingestion/`:
+  `DocumentControllerTest.java`, `IngestionIntegrationTest.java`,
+  `IngestionServiceTest.java`.
+- `.env.example`, `ARCHITECTURE.md`, `PROJECT_STATUS.md`,
+  `docs/architecture/api-contracts.md`, `docs/architecture/database-schema.md`,
+  `docs/architecture/kafka-topics.md`,
+  `docs/infrastructure/local-development.md` and
+  `docs/infrastructure/ingestion-service.md`.
+
+See `docs/infrastructure/ingestion-service.md` for configuration, example
+requests, validation commands and operator recovery procedures.
