@@ -18,7 +18,7 @@ else {
     $composeArgs += @('--profile', 'dev')
 }
 
-& docker compose @composeArgs up -d --wait --wait-timeout 180
+& docker compose @composeArgs up -d --build --wait --wait-timeout 180
 if ($LASTEXITCODE -ne 0) {
     throw "Docker Compose startup failed with exit code $LASTEXITCODE."
 }

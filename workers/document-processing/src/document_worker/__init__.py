@@ -1,0 +1,1 @@
+"""Kafka document processing worker."""

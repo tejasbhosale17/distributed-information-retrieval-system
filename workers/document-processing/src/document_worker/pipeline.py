@@ -1,0 +1,316 @@
+import asyncio
+import json
+import logging
+import random
+import time
+from dataclasses import replace
+from typing import Any, Awaitable, Callable
+
+from aiokafka.structs import OffsetAndMetadata, TopicPartition
+
+from .errors import EventValidationError, WorkerError
+from .events import IngestionEvent
+from .processing import process_document
+from .settings import Settings
+
+log = logging.getLogger(__name__)
+_RETRY_DELAYS_SECONDS = (1, 5, 30, 120, 600)
+
+
+async def handle_record(
+    record: Any,
+    *,
+    producer: Any,
+    consumer: Any,
+    storage: Any,
+    store: Any,
+    settings: Settings,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+) -> None:
+    event: IngestionEvent | None = None
+    try:
+        event = IngestionEvent.from_bytes(record.value)
+        if record.key != str(event.document_id).encode("utf-8"):
+            raise EventValidationError(
+                "INVALID_PARTITION_KEY",
+                "Kafka key must match documentId",
+            )
+    except EventValidationError as exc:
+        await _dead_letter_invalid_record(record, producer, settings, exc)
+        await _commit(record, consumer)
+        log.error(
+            "Invalid ingestion event sent to dead letter topic",
+            extra={"stage": exc.stage, "error_code": exc.code, "topic": record.topic},
+        )
+        return
+
+    for attempt in range(1, settings.max_attempts + 1):
+        try:
+            if await asyncio.to_thread(
+                store.has_receipt, settings.consumer_group, event.event_id
+            ):
+                await _commit(record, consumer)
+                log.info(
+                    "Duplicate ingestion event acknowledged",
+                    extra={
+                        "event_id": str(event.event_id),
+                        "document_id": str(event.document_id),
+                        "document_version": event.document_version,
+                    },
+                )
+                return
+
+            current_version = await asyncio.to_thread(
+                store.current_version, event.document_id
+            )
+            if event.document_version < current_version:
+                await asyncio.to_thread(
+                    store.record, settings.consumer_group, event, "STALE"
+                )
+                await _commit(record, consumer)
+                log.info(
+                    "Stale document version acknowledged",
+                    extra={
+                        "event_id": str(event.event_id),
+                        "document_id": str(event.document_id),
+                        "document_version": event.document_version,
+                        "current_version": current_version,
+                    },
+                )
+                return
+            if event.document_version > current_version:
+                raise WorkerError(
+                    "VERSION_CHECK",
+                    "DOCUMENT_VERSION_NOT_AVAILABLE",
+                    "Event version is newer than canonical document metadata",
+                    retryable=True,
+                )
+
+            if event.operation == "DELETE":
+                raise WorkerError(
+                    "EVENT_VALIDATION",
+                    "DELETE_OUTPUT_CONTRACT_UNDEFINED",
+                    "Delete event output schema is not defined in the Kafka contract",
+                )
+
+            processing_event = event
+            if event.operation == "REINDEX" and (
+                event.object_storage_key is None or event.mime_type is None
+            ):
+                version_source = await asyncio.to_thread(
+                    store.version_source,
+                    event.document_id,
+                    event.document_version,
+                )
+                if version_source is None:
+                    raise WorkerError(
+                        "VERSION_CHECK",
+                        "DOCUMENT_VERSION_NOT_AVAILABLE",
+                        "Canonical document version is not available for reindex",
+                        retryable=True,
+                    )
+                processing_event = replace(
+                    event,
+                    object_storage_key=event.object_storage_key
+                    or version_source["object_storage_key"],
+                    mime_type=event.mime_type or version_source["mime_type"],
+                    language_hint=event.language_hint
+                    or version_source["language_hint"],
+                )
+                if processing_event.content_hash != version_source["content_hash"]:
+                    raise WorkerError(
+                        "OBJECT_VALIDATION",
+                        "CONTENT_HASH_MISMATCH",
+                        "Reindex event hash does not match canonical document metadata",
+                    )
+            if (
+                processing_event.object_storage_key is None
+                or processing_event.mime_type is None
+            ):
+                raise WorkerError(
+                    "EVENT_VALIDATION",
+                    "MISSING_OBJECT_REFERENCE",
+                    "Document event does not identify a stored object and media type",
+                )
+
+            started_at = time.monotonic()
+            raw_document = await asyncio.to_thread(
+                storage.get, processing_event.object_storage_key
+            )
+            processed = await asyncio.to_thread(
+                process_document,
+                processing_event,
+                raw_document,
+                max_pdf_pages=settings.max_pdf_pages,
+                max_extracted_chars=settings.max_extracted_chars,
+                max_tokens_per_document=settings.max_tokens_per_document,
+                chunk_tokens=settings.chunk_tokens,
+                chunk_overlap_tokens=settings.chunk_overlap_tokens,
+            )
+            exact_duplicate, near_duplicate_of = await asyncio.to_thread(
+                store.duplicate_matches, event, processed.simhash
+            )
+            duration_ms = max(0, int((time.monotonic() - started_at) * 1000))
+            output = event.completed_envelope(
+                chunk_ids=processed.chunk_ids,
+                language=processed.language,
+                exact_duplicate=exact_duplicate,
+                near_duplicate_of=near_duplicate_of,
+                processing_duration_ms=duration_ms,
+            )
+            await producer.send_and_wait(
+                settings.output_topic,
+                key=str(event.document_id).encode("utf-8"),
+                value=json.dumps(output, separators=(",", ":"), ensure_ascii=False).encode(
+                    "utf-8"
+                ),
+            )
+            await asyncio.to_thread(
+                store.record,
+                settings.consumer_group,
+                event,
+                "COMPLETED",
+                processed.simhash,
+            )
+            await _commit(record, consumer)
+            log.info(
+                "Document processing completed",
+                extra={
+                    "event_id": str(event.event_id),
+                    "document_id": str(event.document_id),
+                    "document_version": event.document_version,
+                    "chunk_count": len(processed.chunk_ids),
+                    "exact_duplicate": exact_duplicate,
+                    "near_duplicate_of": near_duplicate_of,
+                    "processing_duration_ms": duration_ms,
+                },
+            )
+            return
+        except WorkerError as exc:
+            if not exc.retryable:
+                await _publish_failure(
+                    record, event, producer, store, consumer, settings, exc, attempt
+                )
+                return
+            last_error: Exception = exc
+        except Exception as exc:
+            last_error = exc
+
+        if attempt >= settings.max_attempts:
+            failure = (
+                last_error
+                if isinstance(last_error, WorkerError)
+                else WorkerError(
+                    "PROCESSING",
+                    "PROCESSING_FAILED",
+                    "Document processing failed after bounded retries",
+                )
+            )
+            await _publish_failure(
+                record, event, producer, store, consumer, settings, failure, attempt
+            )
+            return
+
+        delay = _retry_delay(attempt)
+        log.warning(
+            "Document processing attempt will be retried",
+            extra={
+                "event_id": str(event.event_id),
+                "document_id": str(event.document_id),
+                "document_version": event.document_version,
+                "attempt": attempt,
+                "retry_delay_seconds": delay,
+                "error_code": (
+                    last_error.code
+                    if isinstance(last_error, WorkerError)
+                    else type(last_error).__name__
+                ),
+            },
+        )
+        await sleep(delay)
+
+
+async def _publish_failure(
+    record: Any,
+    event: IngestionEvent,
+    producer: Any,
+    store: Any,
+    consumer: Any,
+    settings: Settings,
+    failure: WorkerError,
+    attempt: int,
+) -> None:
+    dead_letter = event.dead_letter_envelope(
+        stage=failure.stage,
+        code=failure.code,
+        message=str(failure),
+        attempt=attempt,
+    )
+    await producer.send_and_wait(
+        settings.dead_letter_topic,
+        key=str(event.document_id).encode("utf-8"),
+        value=json.dumps(dead_letter, separators=(",", ":"), ensure_ascii=False).encode(
+            "utf-8"
+        ),
+    )
+    await asyncio.to_thread(
+        store.record, settings.consumer_group, event, "DEAD_LETTERED"
+    )
+    await _commit(record, consumer)
+    log.error(
+        "Document event sent to dead letter topic",
+        extra={
+            "event_id": str(event.event_id),
+            "document_id": str(event.document_id),
+            "document_version": event.document_version,
+            "attempt": attempt,
+            "stage": failure.stage,
+            "error_code": failure.code,
+        },
+    )
+
+
+async def _dead_letter_invalid_record(
+    record: Any,
+    producer: Any,
+    settings: Settings,
+    failure: EventValidationError,
+) -> None:
+    try:
+        original = json.loads(record.value)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        original = None
+    if isinstance(original, dict):
+        original["failure"] = {
+            "component": "document-worker",
+            "stage": failure.stage,
+            "code": failure.code,
+            "message": str(failure),
+            "attempt": 1,
+            "retryable": False,
+        }
+        value = json.dumps(original, separators=(",", ":"), ensure_ascii=False).encode(
+            "utf-8"
+        )
+    else:
+        value = record.value
+    await producer.send_and_wait(
+        settings.dead_letter_topic,
+        key=record.key,
+        value=value,
+        headers=[("failure", f"{failure.code}:{failure}".encode("utf-8"))],
+    )
+
+
+async def _commit(record: Any, consumer: Any) -> None:
+    partition = TopicPartition(record.topic, record.partition)
+    await consumer.commit(
+        {partition: OffsetAndMetadata(record.offset + 1, "")}
+    )
+
+
+def _retry_delay(attempt: int) -> float:
+    ceiling = _RETRY_DELAYS_SECONDS[min(attempt - 1, len(_RETRY_DELAYS_SECONDS) - 1)]
+    return random.uniform(ceiling * 0.5, ceiling)
+
+

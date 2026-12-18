@@ -6,7 +6,7 @@ topic and MinIO bucket must already be initialized. Configure these environment
 variables in the shell; do not commit real credentials:
 
 ```powershell
-$env:DATABASE_URL = 'jdbc:postgresql://localhost:5432/retrieval'
+$env:DATABASE_URL = 'jdbc:postgresql://localhost:5433/retrieval'
 $env:DATABASE_USER = 'retrieval'
 $env:DATABASE_PASSWORD = '<local-postgres-password>'
 $env:S3_ENDPOINT = 'http://localhost:9000'

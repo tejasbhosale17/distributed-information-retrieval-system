@@ -1,8 +1,8 @@
 # PostgreSQL Database Schema
 
 The SQL below is the original target design, not an executable migration.
-The implemented ingestion-phase schema is defined by the versioned Flyway
-migration under `services/platform-api/src/main/resources/db/migration/`.
+The implemented schema is defined by the versioned Flyway migrations under
+`services/platform-api/src/main/resources/db/migration/`.
 In particular, idempotency is scoped by authenticated subject rather than
 nullable tenant ID, and content hashes are not unique per document: reverting
 to earlier content still creates a new immutable version.
@@ -156,6 +156,13 @@ CREATE INDEX idx_receipts_document ON consumer_receipts(document_id, document_ve
 ```
 
 A receipt is written for duplicate, stale and successful events so no event is retried for a side-effect already acknowledged.
+
+`V2__document_worker_receipts.sql` provisions the receipt table for the Python
+worker. The same migration adds `document_processing_fingerprints`, keyed by
+document/version, to support durable exact and SimHash near-duplicate checks.
+The Java platform API remains the owner of the migration history; the worker
+only uses these narrow processing tables and reads `documents.current_version`
+to reject stale events.
 
 ### `idempotency_requests`
 

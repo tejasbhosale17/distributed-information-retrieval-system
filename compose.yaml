@@ -11,7 +11,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       PGDATA: /var/lib/postgresql/data/pgdata
     ports:
-      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
@@ -170,7 +170,7 @@ services:
     networks: [retrieval-net]
 
   minio:
-    image: minio/minio:RELEASE.2025-02-07T23-21-09Z
+    image: minio/minio@sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e
     profiles: [dev]
     restart: unless-stopped
     environment:
@@ -196,25 +196,70 @@ services:
     networks: [retrieval-net]
 
   minio-bucket-init:
-    image: minio/mc:RELEASE.2025-02-08T19-14-21Z
+    image: distributed-retrieval-document-worker:local
     profiles: [dev]
     restart: "no"
     depends_on:
       minio:
         condition: service_healthy
     environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?Set MINIO_ROOT_USER in .env}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD in .env}
-      MINIO_ENDPOINT: http://minio:9000
+      S3_ACCESS_KEY: ${MINIO_ROOT_USER:?Set MINIO_ROOT_USER in .env}
+      S3_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD in .env}
+      S3_ENDPOINT: http://minio:9000
+      S3_REGION: us-east-1
       DOCUMENTS_BUCKET: ${DOCUMENTS_BUCKET:-documents}
-    entrypoint: ["/bin/sh", "/scripts/init-buckets.sh"]
-    volumes:
-      - ./infrastructure/docker/minio/init-buckets.sh:/scripts/init-buckets.sh:ro
+    entrypoint: ["python", "-m", "document_worker.init_bucket"]
     deploy:
       resources:
         limits:
           cpus: "0.25"
           memory: 128M
+    networks: [retrieval-net]
+
+  document-worker:
+    image: distributed-retrieval-document-worker:local
+    build:
+      context: .
+      dockerfile: workers/document-processing/Dockerfile
+    profiles: [dev]
+    restart: unless-stopped
+    stop_grace_period: 3m
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      KAFKA_INPUT_TOPIC: document.ingestion.requested.v1
+      KAFKA_OUTPUT_TOPIC: document.processing.completed.v1
+      KAFKA_DLT_TOPIC: document.processing.dlq.v1
+      KAFKA_GROUP_ID: document-worker-v1
+      DATABASE_HOST: postgres
+      DATABASE_PORT: 5432
+      DATABASE_NAME: ${POSTGRES_DB:-retrieval}
+      DATABASE_USER: ${POSTGRES_USER:-retrieval}
+      DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      S3_ENDPOINT: http://minio:9000
+      DOCUMENTS_BUCKET: ${DOCUMENTS_BUCKET:-documents}
+      S3_REGION: us-east-1
+      S3_ACCESS_KEY: ${MINIO_ROOT_USER:?Set MINIO_ROOT_USER in .env}
+      S3_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD in .env}
+      WORKER_MAX_ATTEMPTS: ${WORKER_MAX_ATTEMPTS:-5}
+      WORKER_MAX_DOCUMENT_BYTES: ${WORKER_MAX_DOCUMENT_BYTES:-26214400}
+      WORKER_MAX_EXTRACTED_CHARS: ${WORKER_MAX_EXTRACTED_CHARS:-5000000}
+      WORKER_MAX_TOKENS_PER_DOCUMENT: ${WORKER_MAX_TOKENS_PER_DOCUMENT:-1000000}
+      WORKER_MAX_PDF_PAGES: ${WORKER_MAX_PDF_PAGES:-1000}
+      WORKER_CHUNK_TOKENS: ${WORKER_CHUNK_TOKENS:-512}
+      WORKER_CHUNK_OVERLAP_TOKENS: ${WORKER_CHUNK_OVERLAP_TOKENS:-50}
+      WORKER_SIMHASH_DISTANCE: ${WORKER_SIMHASH_DISTANCE:-5}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka-topics-init:
+        condition: service_completed_successfully
+      minio-bucket-init:
+        condition: service_completed_successfully
+    deploy:
+      resources:
+        limits:
+          cpus: "0.75"
+          memory: 768M
     networks: [retrieval-net]
 
 networks:

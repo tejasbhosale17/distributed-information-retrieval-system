@@ -104,14 +104,14 @@ Responsibilities:
 - HTML cleaning and metadata extraction.
 - Normalization, language identification and chunking.
 - Exact SHA-256 deduplication and near-duplicate detection.
-- Local sentence-transformer embeddings.
+- Local sentence-transformer embeddings (planned; not in the current worker scope).
 - Kafka retry/DLT handling, idempotency and safe offset management.
 - OpenSearch bulk indexing, version checks, alias use and deletions.
 - Query embedding endpoint if not kept in the search service.
 
 Not owned: canonical source-file storage or PostgreSQL job state transitions in another service's table without an explicit platform API.
 
-The worker is split into modules and may be deployed independently later. It is not split into separate ingestion, processing and indexing services in MVP because this would add operational coupling and duplicate ownership.
+The worker is split into modules and may be deployed independently later. It is not split into separate ingestion, processing and indexing services in MVP because this would add operational coupling and duplicate ownership. The initial worker publishes the documented processing-completed event with deterministic chunk IDs and persistent event receipts/SimHash fingerprints. Chunk body publication, OpenSearch indexing and embeddings remain unimplemented until their processing output contract is implemented.
 
 ### 3.4 Python `rag-api` (advanced)
 
@@ -281,7 +281,7 @@ The system provides at-least-once delivery. It does not claim exactly-once end-t
 
 ## 12. Local infrastructure
 
-A lightweight Compose `dev` profile starts PostgreSQL 16.6, Kafka 3.8.0 on a single KRaft broker, Redis 7.4.1, OpenSearch 2.19.1 single-node and MinIO. Kafka topics, the initial OpenSearch template/index/aliases, and the document bucket are provisioned by idempotent one-shot initialization services. The optional benchmark Compose overlay increases resource limits and JVM heaps; neither profile adds application containers. See `docs/infrastructure/local-development.md` for startup, shutdown and connectivity instructions.
+A lightweight Compose `dev` profile starts PostgreSQL 16.6, Kafka 3.8.0 on a single KRaft broker, Redis 7.4.1, OpenSearch 2.19.1 single-node and MinIO. Kafka topics, the initial OpenSearch template/index/aliases, and the document bucket are provisioned by idempotent one-shot initialization services. The profile also builds and starts the Python `document-worker`; the Java platform API remains a host-run service. The optional benchmark Compose overlay increases infrastructure resource limits and JVM heaps but does not start application containers. See `docs/infrastructure/local-development.md` and `docs/infrastructure/document-worker.md` for setup and worker details.
 
 A full benchmark profile adds Grafana, Prometheus, Kafka UI optional, more resource limits and larger heap/configuration. Kubernetes manifests come after Compose is validated.
 

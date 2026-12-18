@@ -43,7 +43,7 @@
         "mimeType": { "type": "keyword" },
         "publishedAt": { "type": "date", "ignore_malformed": true },
         "createdAt": { "type": "date" },
-        "metadata": { "type": "flattened" },
+        "metadata": { "type": "flat_object" },
         "embedding": {
           "type": "knn_vector",
           "dimension": 384,

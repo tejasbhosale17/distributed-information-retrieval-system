@@ -40,7 +40,7 @@ OpenSearch stores chunk records as the searchable unit. Canonical document metad
       "mimeType":{"type":"keyword"},
       "publishedAt":{"type":"date","ignore_malformed":true},
       "createdAt":{"type":"date"},
-      "metadata":{"type":"flattened"},
+      "metadata":{"type":"flat_object"},
       "embedding":{"type":"knn_vector","dimension":384,"method":{"name":"hnsw","space_type":"cosinesimil","engine":"lucene","parameters":{"ef_construction":128,"m":16}}},
       "embeddingModel":{"type":"keyword"},
       "embeddingDimension":{"type":"integer"},
@@ -51,7 +51,7 @@ OpenSearch stores chunk records as the searchable unit. Canonical document metad
 }
 ```
 
-MVP dimension is 384 for `sentence-transformers/all-MiniLM-L6-v2` as the default. Changing model dimension or HNSW engine requires a new index generation and mapping version.
+MVP dimension is 384 for `sentence-transformers/all-MiniLM-L6-v2` as the default. Changing model dimension or HNSW engine requires a new index generation and mapping version. OpenSearch 2.19 calls its mapping type `flat_object` (introduced in 2.7); Elasticsearch's `flattened` type is not accepted by OpenSearch. See the [OpenSearch 2.19 flat object documentation](https://docs.opensearch.org/2.19/field-types/supported-field-types/flat-object/).
 
 ## Query behaviors
 
