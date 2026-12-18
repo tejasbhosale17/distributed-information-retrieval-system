@@ -1,0 +1,67 @@
+{
+  "index_patterns": ["documents-v*"],
+  "priority": 100,
+  "template": {
+    "settings": {
+      "index": {
+        "knn": true,
+        "number_of_shards": 1,
+        "number_of_replicas": 0,
+        "refresh_interval": "1s"
+      },
+      "analysis": {
+        "analyzer": {
+          "standard_multilingual": {
+            "type": "standard",
+            "stopwords": "_none_"
+          }
+        }
+      }
+    },
+    "mappings": {
+      "dynamic": "strict",
+      "properties": {
+        "documentId": { "type": "keyword" },
+        "documentVersion": { "type": "integer" },
+        "chunkId": { "type": "keyword" },
+        "chunkIndex": { "type": "integer" },
+        "title": {
+          "type": "text",
+          "analyzer": "standard_multilingual",
+          "fields": {
+            "keyword": { "type": "keyword", "ignore_above": 512 }
+          }
+        },
+        "content": {
+          "type": "text",
+          "analyzer": "standard_multilingual",
+          "term_vector": "with_positions_offsets"
+        },
+        "source": { "type": "keyword" },
+        "sourceUri": { "type": "keyword", "ignore_above": 2048 },
+        "language": { "type": "keyword" },
+        "mimeType": { "type": "keyword" },
+        "publishedAt": { "type": "date", "ignore_malformed": true },
+        "createdAt": { "type": "date" },
+        "metadata": { "type": "flattened" },
+        "embedding": {
+          "type": "knn_vector",
+          "dimension": 384,
+          "method": {
+            "name": "hnsw",
+            "space_type": "cosinesimil",
+            "engine": "lucene",
+            "parameters": {
+              "ef_construction": 128,
+              "m": 16
+            }
+          }
+        },
+        "embeddingModel": { "type": "keyword" },
+        "embeddingDimension": { "type": "integer" },
+        "contentHash": { "type": "keyword" },
+        "deleted": { "type": "boolean" }
+      }
+    }
+  }
+}

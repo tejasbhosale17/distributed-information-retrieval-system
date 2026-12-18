@@ -1,0 +1,68 @@
+services:
+  postgres:
+    profiles: [benchmark]
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 1G
+
+  kafka:
+    profiles: [benchmark]
+    environment:
+      KAFKA_HEAP_OPTS: -Xms768m -Xmx768m
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 1536M
+
+  kafka-topics-init:
+    profiles: [benchmark]
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+
+  opensearch:
+    profiles: [benchmark]
+    environment:
+      OPENSEARCH_JAVA_OPTS: -Xms1g -Xmx1g
+    deploy:
+      resources:
+        limits:
+          cpus: "3.0"
+          memory: 2G
+
+  opensearch-init:
+    profiles: [benchmark]
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+
+  redis:
+    profiles: [benchmark]
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+
+  minio:
+    profiles: [benchmark]
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1G
+
+  minio-bucket-init:
+    profiles: [benchmark]
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M

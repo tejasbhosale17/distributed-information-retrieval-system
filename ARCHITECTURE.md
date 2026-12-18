@@ -265,7 +265,7 @@ The system provides at-least-once delivery. It does not claim exactly-once end-t
 
 ## 12. Local infrastructure
 
-A lightweight Compose profile will start PostgreSQL, Kafka (single broker), Redis, OpenSearch single-node and MinIO. The platform, search and worker remain optional Compose services so developers can run dependencies only or the full stack.
+A lightweight Compose `dev` profile starts PostgreSQL 16.6, Kafka 3.8.0 on a single KRaft broker, Redis 7.4.1, OpenSearch 2.19.1 single-node and MinIO. Kafka topics, the initial OpenSearch template/index/aliases, and the document bucket are provisioned by idempotent one-shot initialization services. The optional benchmark Compose overlay increases resource limits and JVM heaps; neither profile adds application containers. See `docs/infrastructure/local-development.md` for startup, shutdown and connectivity instructions.
 
 A full benchmark profile adds Grafana, Prometheus, Kafka UI optional, more resource limits and larger heap/configuration. Kubernetes manifests come after Compose is validated.
 
