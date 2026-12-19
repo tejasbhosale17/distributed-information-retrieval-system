@@ -63,8 +63,10 @@ search-index deletion are outside this phase.
   conservative, not a throughput claim. Monitor outbox backlog and tune only
   after measuring load; scaling and batching are future work.
 - PostgreSQL or S3 durability depends on their own storage and backup settings.
-  The local single-node Compose stack is not highly available. Downstream
-  processing and indexing do not yet update ingestion job statuses.
+  The local single-node Compose stack is not highly available. Processing and
+  indexing completion events update job status asynchronously through the
+  platform control plane; HTTP 202 does not guarantee that the document has
+  been indexed or is visible to search.
 
   The application does not yet implement distributed rate limiting or a
   streaming limit on JSON request bodies before deserialization. Deploy behind a

@@ -5,6 +5,7 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -20,11 +21,12 @@ class DocumentProcessorTest {
     private final ObjectMapper mapper = new ObjectMapper();
     private final ArtifactStore store = mock(ArtifactStore.class);
     private final OpenSearchIndex index = mock(OpenSearchIndex.class);
+    private final IndexCompletionPublisher completionPublisher = mock(IndexCompletionPublisher.class);
     private final Acknowledgment acknowledgment = mock(Acknowledgment.class);
     private final IndexerProperties p = new IndexerProperties("topic", "dlt", 1, 3,
             "http://localhost:9200", "", "", "documents-indexer-v2", "documents-read",
             "documents-write", "http://localhost:9000", "us-east-1", "docs", "a", "b", 10000, 5, 100, 384);
-    private final DocumentProcessor processor = new DocumentProcessor(mapper, store, index, p);
+    private final DocumentProcessor processor = new DocumentProcessor(mapper, store, index, completionPublisher, p);
     private ObjectNode event;
     private ObjectNode artifact;
     private void consume(String value, String key) throws Exception {
@@ -87,6 +89,18 @@ class DocumentProcessorTest {
     }
 
     @Test
+    void publishesIndexCompletionAfterIndexingAndBeforeAcknowledging() throws Exception {
+        event.put("eventId", "bfcbb31f-f386-41a3-82b5-31d114480ae5");
+        event.put("jobId", "cfcbb31f-f386-41a3-82b5-31d114480ae5");
+        event.put("jobAttempt", 2);
+        org.mockito.InOrder order = inOrder(index, completionPublisher, acknowledgment);
+        consume(event.toString(), ID);
+        order.verify(index).writeBatch(anyList());
+        order.verify(completionPublisher).publish(any(JsonNode.class), any(OpenSearchIndex.Document.class));
+        order.verify(acknowledgment).acknowledge();
+    }
+
+    @Test
     void rejectsWrongKeyArtifactIdentityAndInconsistentChunks() throws Exception {
         assertThatThrownBy(() -> consume(event.toString(), "wrong")).hasRootCauseInstanceOf(IllegalArgumentException.class);
         artifact.put("documentVersion", 1);
@@ -134,6 +148,23 @@ class DocumentProcessorTest {
         @SuppressWarnings("unchecked") ArgumentCaptor<List<OpenSearchIndex.Document>> captured = ArgumentCaptor.forClass(List.class);
         verify(index).writeBatch(captured.capture());
         assertThat(captured.getValue()).hasSize(2);
+        verifyNoInteractions(acknowledgment);
+        verifyNoInteractions(completionPublisher);
+    }
+
+    @Test
+    void publishesOnlyConfirmedPrefixWhenBulkItemFails() throws Exception {
+        event.put("eventId", "bfcbb31f-f386-41a3-82b5-31d114480ae5");
+        event.put("jobId", "cfcbb31f-f386-41a3-82b5-31d114480ae5");
+        event.put("jobAttempt", 2);
+        var records = List.of(new ConsumerRecord<>("topic", 0, 0, ID, event.toString()),
+                new ConsumerRecord<>("topic", 0, 1, ID, event.toString()));
+        doThrow(new OpenSearchIndex.BulkItemException(1, 500)).when(index).writeBatch(anyList());
+
+        assertThatThrownBy(() -> processor.consume(records, acknowledgment))
+                .isInstanceOf(org.springframework.kafka.listener.BatchListenerFailedException.class);
+
+        verify(completionPublisher, times(1)).publish(any(JsonNode.class), any(OpenSearchIndex.Document.class));
         verifyNoInteractions(acknowledgment);
     }
 

@@ -26,9 +26,9 @@
 
 ### Implemented ingestion behavior
 
-The platform API provides the document endpoints below. Control-plane and RAG
-endpoints remain planned. Keyword search and explain are implemented in the
-separate `search-service`; see its README for configuration and behavior.
+The platform API provides document ingestion and operator control-plane
+endpoints. Keyword, semantic and hybrid search are implemented in the separate
+`search-service`; see its README for configuration and behavior.
 Authentication uses
 OAuth2 bearer JWTs with a configured issuer and audience. Reads require
 `documents.read`; mutations require `documents.write`. The deployment is
@@ -53,9 +53,11 @@ the same request does not allocate another version.
 An accepted request guarantees that the object upload returned success and
 metadata, job, idempotency response and outbox event committed in PostgreSQL.
 It does not guarantee Kafka publication, document processing, or search
-visibility. Status currently transitions from `PENDING_OUTBOX` to `QUEUED`
-after a Kafka acknowledgment. Downstream worker and indexer events do not yet
-advance platform job state.
+visibility. Status advances through outbox publication, processing and indexing
+observers. Index completion is reported only after OpenSearch confirms the
+versioned write and the indexer confirms the completion-event publication.
+These are at-least-once events; the control plane deduplicates event IDs and
+checks the job attempt before changing state.
 
 ### POST `/api/v1/documents`
 
@@ -150,16 +152,28 @@ Requires `If-Match` or an explicit `force` parameter. Performs logical delete, e
 
 ### Control endpoints
 
-- `GET /api/v1/control/jobs?state=&from=&to=&cursor=&limit=`
-- `POST /api/v1/control/jobs/{jobId}/replay`
-- `POST /api/v1/control/reindex` — `{ "indexName": "...", "documentId": null }`
-- `POST /api/v1/control/pipeline/pause`
-- `POST /api/v1/control/pipeline/resume`
-- `POST /api/v1/control/reconcile`
-- `GET /api/v1/control/stats`
-- `GET /api/v1/control/health/dependencies`
+All `/api/v1/control/**` endpoints require the `control.admin` JWT scope.
+Pagination is bounded to 200 rows and uses offset/limit (not a stable snapshot).
 
-All control endpoints require an admin role and use `Idempotency-Key` where mutation is repeated.
+| Method and path | Behavior |
+|---|---|
+| `GET /api/v1/control/jobs?state=&offset=0&limit=50` | List jobs and attempts |
+| `GET /api/v1/control/jobs/{jobId}` | Job details, transition history and associated dead letters |
+| `POST /api/v1/control/jobs/{jobId}/replay` | Replay a failed job for the current canonical document version; repeated replay returns the same replay job |
+| `GET /api/v1/control/dead-letters?offset=0&limit=50` | Inspect bounded dead-letter metadata; raw payload is not returned |
+| `POST /api/v1/control/reindex` | Queue up to `batchSize` documents (default 100, max 500) into the configured active physical index; optional `documentId` narrows the request |
+| `POST /api/v1/control/reconcile` | Compare up to `batchSize` canonical document versions against the configured read alias and queue missing/behind live documents |
+| `GET /api/v1/control/reconciliations/{runId}` | Read a reconciliation run and its per-document actions |
+| `POST /api/v1/control/pipeline/pause` / `resume` | Persist the worker pause flag and optional reason |
+| `GET /api/v1/control/stats` | Report job, outbox, dead-letter and document counts plus pause state |
+
+Replay is transactionally linked to the failed source job, so a client retry
+cannot queue a second replay. Reindexing deliberately targets the current
+configured index; it does not create a new physical generation or switch
+aliases. Reindex and reconcile are repeatable operations, not request-key
+idempotent operations. Reconciliation checks only the bounded page requested,
+uses the `documents-read` alias and does not discover extra OpenSearch-only
+documents.
 
 ## Search API
 

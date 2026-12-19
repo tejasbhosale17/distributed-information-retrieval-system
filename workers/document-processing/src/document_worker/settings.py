@@ -33,6 +33,8 @@ class Settings:
     embedding_request_timeout_seconds: int
     embedding_batch_size: int
     embedding_dimension: int
+    job_lease_seconds: int = 900
+    job_lease_heartbeat_seconds: int = 30
 
     @property
     def database_conninfo(self) -> str:
@@ -87,6 +89,8 @@ class Settings:
             ),
             embedding_batch_size=_integer("WORKER_EMBEDDING_BATCH_SIZE", 32),
             embedding_dimension=_integer("EMBEDDING_DIMENSION", 384),
+            job_lease_seconds=_integer("WORKER_JOB_LEASE_SECONDS", 900),
+            job_lease_heartbeat_seconds=_integer("WORKER_JOB_LEASE_HEARTBEAT_SECONDS", 30),
         )
         if not 1 <= settings.max_attempts <= 10:
             raise ValueError("WORKER_MAX_ATTEMPTS must be between 1 and 10")
@@ -107,6 +111,13 @@ class Settings:
             or settings.embedding_dimension < 1
         ):
             raise ValueError("Embedding timeout, batch size and dimension must be positive")
+        if (
+            settings.job_lease_seconds < 30
+            or settings.job_lease_seconds > 3600
+            or settings.job_lease_heartbeat_seconds < 1
+            or settings.job_lease_heartbeat_seconds >= settings.job_lease_seconds // 2
+        ):
+            raise ValueError("Worker job lease and heartbeat settings are invalid")
         return settings
 
 

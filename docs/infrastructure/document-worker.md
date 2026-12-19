@@ -28,6 +28,14 @@ text. The worker does not index OpenSearch records itself.
   source offset only after the output send and durable PostgreSQL receipt, or
   after a stale event is recorded, or after a terminal error is published to
   the processing DLT.
+- Before processing, a worker atomically claims the durable ingestion job,
+  increments its `attempt` and receives a random lease token and expiry.
+  Heartbeats renew the lease. Receipt/fingerprint persistence checks the
+  current token and lease in the same PostgreSQL transaction; a worker that
+  loses the lease rewinds the Kafka record and does not commit it.
+- The worker checks the durable pause flag before claiming new work. A paused
+  worker rewinds rather than advancing its consumer offset. In-flight work may
+  finish, and an unavailable PostgreSQL database prevents claims/receipts.
 - PostgreSQL `consumer_receipts` are keyed by consumer group and source event
   ID. Re-delivery with a stored receipt is acknowledged without fetching or
   processing the object again. Events older than the canonical

@@ -31,6 +31,14 @@ DLT, and subsequent records are replayed. Preparation failures first write the
 successfully prepared prefix. For request-level or malformed-response failures,
 the entire poll is retried and may be sent to the DLT after exhaustion, since
 the outcome of individual writes is unknown. Successful items may be replayed.
+After a confirmed OpenSearch write, the indexer publishes
+`document.index.completed.v1` with a deterministic event ID, `jobId` and
+`jobAttempt` before acknowledging the source record. A publish timeout retries
+the source record; external versioning makes its indexing side effect
+idempotent. Completion events allow the platform control plane to move a job
+to `COMPLETED`. Legacy completion events without a job identity do not update a
+job. Retries use bounded exponential backoff; the default is three total
+attempts with a 1-second initial delay and a 60-second delay cap.
 `INDEXER_BATCH_SIZE`
 controls the Kafka maximum poll size (default 10); tune it alongside artifact
 limits and consumer poll interval to bound memory use and avoid rebalances.
@@ -51,7 +59,8 @@ Unauthenticated HTTP is permitted only on loopback. `INDEXER_INDEX`,
 `INDEXER_READ_ALIAS`, `INDEXER_WRITE_ALIAS`, `INDEXER_TOPIC`, `INDEXER_DLT`,
 `INDEXER_RETRY_INTERVAL_MS`, `INDEXER_RETRY_ATTEMPTS`,
 `INDEXER_MAX_ARTIFACT_BYTES`, `INDEXER_MAX_CHUNKS`, and
-`INDEXER_MAX_CONTENT_CHARS` override defaults in `application.yml`. Provision
+`INDEXER_MAX_CONTENT_CHARS`, `INDEXER_COMPLETION_TOPIC`, and
+`INDEXER_COMPLETION_PUBLISH_TIMEOUT_MS` override defaults in `application.yml`. Provision
 the input and DLT topics before starting when Kafka auto-creation is disabled.
 
 From the repository root run `.\mvnw.cmd -pl services/indexing-service -am test`

@@ -114,8 +114,11 @@ class IndexingPipelineTest {
             String original = "firstversionmarker " + "alpha beta gamma delta epsilon zeta eta theta ".repeat(8);
             JsonNode created = mutate("POST", api, null, document(original));
             String id = created.path("documentId").asText();
+            String jobId = created.path("jobId").asText();
             assertThat(UUID.fromString(id)).isNotNull();
+            assertThat(UUID.fromString(jobId)).isNotNull();
             JsonNode first = awaitDocument(id, 1, worker);
+            awaitJobCompleted(api, jobId);
             assertThat(first.path("chunks").size()).isGreaterThan(1);
             assertSearch(searchApi, id, "firstversionmarker", true);
             assertExplanation(searchApi, id, "firstversionmarker");
@@ -161,7 +164,8 @@ class IndexingPipelineTest {
             s3.createBucket(b -> b.bucket(BUCKET));
         }
         try (AdminClient admin = admin()) {
-            admin.createTopics(List.of(INPUT, OUTPUT, "document.processing.dlq.v1", "document.index.dlq.v1")
+            admin.createTopics(List.of(INPUT, OUTPUT, "document.index.completed.v1",
+                            "document.processing.dlq.v1", "document.index.dlq.v1")
                     .stream().map(t -> new NewTopic(t, 1, (short) 1)).toList()).all().get(30, TimeUnit.SECONDS);
         }
     }
@@ -263,7 +267,7 @@ class IndexingPipelineTest {
             return token -> {
                 if (!"e2e-token".equals(token)) throw new JwtException("Invalid test token");
                 return Jwt.withTokenValue(token).header("alg", "none").subject("integration-test")
-                        .claim("scope", "documents.read documents.write search.read")
+                        .claim("scope", "documents.read documents.write search.read control.admin")
                         .issuedAt(Instant.now()).expiresAt(Instant.now().plusSeconds(300)).build();
             };
         }
@@ -340,6 +344,24 @@ class IndexingPipelineTest {
             Thread.sleep(500);
         }
         throw new AssertionError("Timed out waiting for version " + version + "; last document: " + last);
+    }
+
+    private static void awaitJobCompleted(String api, String jobId) throws Exception {
+        long end = System.nanoTime() + Duration.ofSeconds(60).toNanos();
+        JsonNode last = null;
+        while (System.nanoTime() < end) {
+            String controlApi = api.substring(0, api.lastIndexOf("/documents")) + "/control/jobs/" + jobId;
+            HttpResponse<String> response = request("GET", controlApi, null, true);
+            if (response.statusCode() == 200) {
+                last = JSON.readTree(response.body());
+                if ("COMPLETED".equals(last.path("state").asText())) return;
+                if ("FAILED".equals(last.path("state").asText())) {
+                    throw new AssertionError("Ingestion job failed: " + last);
+                }
+            }
+            Thread.sleep(250);
+        }
+        throw new AssertionError("Timed out waiting for indexed completion event; last job: " + last);
     }
 
     private static void awaitDeleted(String id, int version, Process worker) throws Exception {

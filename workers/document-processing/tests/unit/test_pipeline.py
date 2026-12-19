@@ -4,6 +4,7 @@ import uuid
 from unittest.mock import Mock
 
 import pytest
+from aiokafka.structs import TopicPartition
 from botocore.exceptions import ClientError
 from document_worker.errors import WorkerError
 from document_worker.events import IngestionEvent
@@ -26,9 +27,13 @@ class FakeProducer:
 class FakeConsumer:
     def __init__(self):
         self.commits = []
+        self.seeks = []
 
     async def commit(self, offsets):
         self.commits.append(offsets)
+
+    def seek(self, partition, offset):
+        self.seeks.append((partition, offset))
 
 
 class FakeStorage:
@@ -146,6 +151,73 @@ async def test_duplicate_receipt_skips_storage_and_publication(worker_settings):
     assert producer.messages == []
     assert storage.calls == []
     assert len(consumer.commits) == 1
+
+
+async def test_paused_pipeline_rewinds_without_claiming_or_processing(worker_settings):
+    record = build_ingestion_record(b"paused work")
+    store = InMemoryStore({str(record.document_id): 1})
+    store.paused = True
+    consumer = FakeConsumer()
+    storage = FakeStorage(b"paused work")
+    producer = FakeProducer()
+
+    await handle_record(
+        record, producer=producer, consumer=consumer, storage=storage,
+        store=store, settings=worker_settings, sleep=no_wait,
+    )
+
+    assert consumer.seeks == [(TopicPartition(record.topic, record.partition), record.offset)]
+    assert consumer.commits == []
+    assert storage.calls == []
+    assert producer.messages == []
+    assert store.claims == {}
+
+
+async def test_postgres_claim_outage_does_not_start_or_acknowledge_work(worker_settings):
+    class UnavailablePostgresStore(InMemoryStore):
+        def claim_job(self, job_id, owner, lease_seconds):
+            raise ConnectionError("PostgreSQL unavailable")
+
+    content = b"database outage"
+    record = build_ingestion_record(content)
+    store = UnavailablePostgresStore({str(record.document_id): 1})
+    consumer, producer, storage = FakeConsumer(), FakeProducer(), FakeStorage(content)
+
+    with pytest.raises(ConnectionError, match="PostgreSQL unavailable"):
+        await handle_record(
+            record, producer=producer, consumer=consumer, storage=storage,
+            store=store, settings=worker_settings, sleep=no_wait,
+        )
+
+    assert consumer.commits == []
+    assert storage.calls == []
+    assert storage.writes == []
+    assert producer.messages == []
+
+
+async def test_lost_lease_fences_publication_receipt_and_offset_commit(worker_settings):
+    content = b"lease-fenced processing"
+    record = build_ingestion_record(content)
+    event = IngestionEvent.from_bytes(record.value)
+    store = InMemoryStore({str(record.document_id): 1})
+    consumer, producer = FakeConsumer(), FakeProducer()
+
+    class LeaseRevokingStorage(FakeStorage):
+        def put(self, object_key, payload):
+            super().put(object_key, payload)
+            store.claims.pop(str(event.job_id), None)
+
+    await handle_record(
+        record, producer=producer, consumer=consumer,
+        storage=LeaseRevokingStorage(content), store=store,
+        settings=worker_settings, sleep=no_wait,
+    )
+
+    assert producer.messages == []
+    assert store.receipts == set()
+    assert store.fingerprints == []
+    assert consumer.commits == []
+    assert consumer.seeks == [(TopicPartition(record.topic, record.partition), record.offset)]
 
 
 async def test_stale_document_version_is_acknowledged_without_processing(

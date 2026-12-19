@@ -16,12 +16,12 @@
 |---|---:|---|---|---|---|
 | `document.ingestion.requested.v1` | 12 | `documentId` | platform outbox relay | document-worker | New/update/delete request |
 | `document.processing.completed.v1` | 12 | `documentId` | document-worker | Java indexing service | Parsed chunks or delete operation ready |
-| `document.index.completed.v1` | 12 | `documentId` | document-worker | platform-api observer/control plane | OpenSearch state result |
-| `document.index.requested.v1` | 12 | `documentId` | control plane/reindex | document-worker | Explicit reindex/reconciliation request |
-| `document.deleted.v1` | 12 | `documentId` | document-worker/platform | reconciliation/observer | Logical deletion confirmed |
-| `document.processing.retry.v1` | 12 | `documentId` | retry scheduler | document-worker | Bounded backoff retry |
+| `document.index.completed.v1` | 12 | `documentId` | indexing-service | platform-api observer/control plane | OpenSearch state result after indexing and confirmed publish |
+| `document.index.requested.v1` | 12 | `documentId` | control plane/reindex | document-worker | Reserved; current control plane reuses ingestion request/outbox |
+| `document.deleted.v1` | 12 | `documentId` | reserved | reconciliation/observer | Not currently emitted; deletion is a typed versioned completion/tombstone |
+| `document.processing.retry.v1` | 12 | `documentId` | reserved | document-worker | Not currently used; worker retries inline with bounded delay |
 | `document.processing.dlq.v1` | 12 | `documentId` | document-worker | operator/control replay | Terminal processing failure |
-| `document.index.dlq.v1` | 12 | `documentId` | document-worker | operator/control replay | Terminal indexing failure |
+| `document.index.dlq.v1` | 12 | `documentId` | indexing-service | operator/control replay | Terminal indexing failure |
 
 MVP can use 12 partitions on one local broker. The platform outbox only publishes ingestion; worker modules consume and emit completion. Separate completion/failed topics make ownership and replay visible.
 
@@ -124,13 +124,34 @@ new index and controlled reindex/alias transition.
 
 ```json
 {
-  "indexAlias":"documents-read",
-  "indexGeneration":"documents-v20261218-0001",
-  "chunksIndexed":12,
-  "deleted":false,
-  "completedAt":"2026-12-18T00:00:00Z"
+  "schemaVersion":"1.0",
+  "eventId":"deterministic UUID derived from processing event ID",
+  "eventType":"DocumentIndexCompleted",
+  "documentId":"019...",
+  "documentVersion":3,
+  "jobId":"019...",
+  "jobAttempt":2,
+  "contentHash":"sha256-hex",
+  "payload":{
+    "indexAlias":"documents-read",
+    "chunksIndexed":12,
+    "deleted":false,
+    "completedAt":"2026-12-18T00:00:00Z"
+  }
 }
 ```
+
+The indexer publishes this event synchronously after a successful bulk write
+and before acknowledging the processing-completed record. Publication has a
+bounded timeout. A failure retries the input; external versioning makes the
+OpenSearch replay idempotent and deterministic event IDs let the platform
+observer ignore duplicate completion events. Legacy processed events without
+job identity can still index but do not advance a platform job.
+
+The indexer DLT retains the original event and adds safe `control-failure-*`
+headers for stage, code, bounded message and configured attempt count. The
+platform control plane persists this metadata and fails the job only when the
+dead-letter event's `jobAttempt` matches the current attempt.
 
 ## Event: terminal failure
 

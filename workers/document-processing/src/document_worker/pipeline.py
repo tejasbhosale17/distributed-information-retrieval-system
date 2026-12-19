@@ -2,13 +2,15 @@ import asyncio
 import json
 import logging
 import random
+import socket
 import time
+import uuid
 from dataclasses import replace
 from typing import Any, Awaitable, Callable
 
 from aiokafka.structs import OffsetAndMetadata, TopicPartition
 
-from .errors import EventValidationError, WorkerError
+from .errors import EventValidationError, LeaseLost, WorkerError
 from .events import IngestionEvent
 from .processing import process_document
 from .settings import Settings
@@ -28,6 +30,38 @@ async def handle_record(
     settings: Settings,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
 ) -> None:
+    lease_context: dict[str, Any] = {}
+    try:
+        await _handle_record(
+            record,
+            producer=producer,
+            consumer=consumer,
+            storage=storage,
+            store=store,
+            embedding_client=embedding_client,
+            settings=settings,
+            sleep=sleep,
+            lease_context=lease_context,
+        )
+    finally:
+        heartbeat = lease_context.get("heartbeat")
+        if heartbeat is not None:
+            heartbeat.cancel()
+            await asyncio.gather(heartbeat, return_exceptions=True)
+
+
+async def _handle_record(
+    record: Any,
+    *,
+    producer: Any,
+    consumer: Any,
+    storage: Any,
+    store: Any,
+    embedding_client: Any,
+    settings: Settings,
+    sleep: Callable[[float], Awaitable[None]],
+    lease_context: dict[str, Any],
+) -> None:
     event: IngestionEvent | None = None
     try:
         event = IngestionEvent.from_bytes(record.value)
@@ -45,53 +79,76 @@ async def handle_record(
         )
         return
 
+    if await asyncio.to_thread(store.has_receipt, settings.consumer_group, event.event_id):
+        await _commit(record, consumer)
+        log.info(
+            "Duplicate ingestion event acknowledged",
+            extra={"event_id": str(event.event_id), "document_id": str(event.document_id)},
+        )
+        return
+
+    if await asyncio.to_thread(store.pipeline_paused):
+        await _rewind(record, consumer)
+        await sleep(1)
+        return
+
+    current_version = await asyncio.to_thread(store.current_version, event.document_id)
+    if event.document_version < current_version:
+        await asyncio.to_thread(store.mark_stale, event.job_id)
+        await asyncio.to_thread(
+            store.record, settings.consumer_group, event, "STALE"
+        )
+        await _commit(record, consumer)
+        log.info(
+            "Stale document version acknowledged",
+            extra={
+                "event_id": str(event.event_id),
+                "document_id": str(event.document_id),
+                "document_version": event.document_version,
+                "current_version": current_version,
+            },
+        )
+        return
+    if event.document_version > current_version:
+        raise WorkerError(
+            "VERSION_CHECK",
+            "DOCUMENT_VERSION_NOT_AVAILABLE",
+            "Event version is newer than canonical document metadata",
+            retryable=True,
+        )
+
+    owner = f"{socket.gethostname()}:{uuid.uuid4()}"
+    lease = await asyncio.to_thread(
+        store.claim_job, event.job_id, owner, settings.job_lease_seconds
+    )
+    if lease is None:
+        state = await asyncio.to_thread(store.job_state, event.job_id)
+        if state in {"INDEXING", "COMPLETED", "FAILED", "CANCELLED"}:
+            await asyncio.to_thread(
+                store.record, settings.consumer_group, event, "ALREADY_ADVANCED"
+            )
+            await _commit(record, consumer)
+            return
+        await _rewind(record, consumer)
+        await sleep(1)
+        return
+
+    lost = asyncio.Event()
+    lease_context["heartbeat"] = asyncio.create_task(
+        _renew_lease(store, lease, settings, lost)
+    )
+
     for attempt in range(1, settings.max_attempts + 1):
         try:
-            if await asyncio.to_thread(
-                store.has_receipt, settings.consumer_group, event.event_id
-            ):
-                await _commit(record, consumer)
-                log.info(
-                    "Duplicate ingestion event acknowledged",
-                    extra={
-                        "event_id": str(event.event_id),
-                        "document_id": str(event.document_id),
-                        "document_version": event.document_version,
-                    },
-                )
-                return
-
-            current_version = await asyncio.to_thread(
-                store.current_version, event.document_id
-            )
-            if event.document_version < current_version:
-                await asyncio.to_thread(
-                    store.record, settings.consumer_group, event, "STALE"
-                )
-                await _commit(record, consumer)
-                log.info(
-                    "Stale document version acknowledged",
-                    extra={
-                        "event_id": str(event.event_id),
-                        "document_id": str(event.document_id),
-                        "document_version": event.document_version,
-                        "current_version": current_version,
-                    },
-                )
-                return
-            if event.document_version > current_version:
-                raise WorkerError(
-                    "VERSION_CHECK",
-                    "DOCUMENT_VERSION_NOT_AVAILABLE",
-                    "Event version is newer than canonical document metadata",
-                    retryable=True,
-                )
+            await _assert_lease(store, lease, lost)
 
             if event.operation == "DELETE":
+                await _assert_lease(store, lease, lost)
                 output = event.completed_envelope(
                     chunk_ids=[], language="und", exact_duplicate=False,
                     near_duplicate_of=None, processing_duration_ms=0,
                     operation="DELETE",
+                    job_attempt=lease.attempt,
                 )
                 await producer.send_and_wait(
                     settings.output_topic,
@@ -99,7 +156,8 @@ async def handle_record(
                     value=json.dumps(output, separators=(",", ":"), ensure_ascii=False).encode("utf-8"),
                 )
                 await asyncio.to_thread(
-                    store.record, settings.consumer_group, event, "COMPLETED"
+                    store.record, settings.consumer_group, event, "PROCESSING_PUBLISHED",
+                    None, event.job_id, lease.token,
                 )
                 await _commit(record, consumer)
                 return
@@ -248,6 +306,7 @@ async def handle_record(
                         "Processed document exceeds the configured size limit",
                     )
             await asyncio.to_thread(storage.put, artifact_key, bytes(encoded))
+            await _assert_lease(store, lease, lost)
             exact_duplicate, near_duplicate_of = await asyncio.to_thread(
                 store.duplicate_matches, event, processed.simhash
             )
@@ -263,7 +322,9 @@ async def handle_record(
                 embedding_model=embeddings.model,
                 embedding_model_revision=embeddings.revision,
                 embedding_dimension=embeddings.dimension,
+                job_attempt=lease.attempt,
             )
+            await _assert_lease(store, lease, lost)
             await producer.send_and_wait(
                 settings.output_topic,
                 key=str(event.document_id).encode("utf-8"),
@@ -275,8 +336,10 @@ async def handle_record(
                 store.record,
                 settings.consumer_group,
                 event,
-                "COMPLETED",
+                "PROCESSING_PUBLISHED",
                 processed.simhash,
+                event.job_id,
+                lease.token,
             )
             await _commit(record, consumer)
             log.info(
@@ -294,10 +357,18 @@ async def handle_record(
                 },
             )
             return
+        except LeaseLost:
+            await _rewind(record, consumer)
+            log.warning(
+                "Worker lost its processing lease; message will be retried",
+                extra={"job_id": str(event.job_id), "event_id": str(event.event_id)},
+            )
+            return
         except WorkerError as exc:
             if not exc.retryable:
                 await _publish_failure(
-                    record, event, producer, store, consumer, settings, exc, attempt
+                    record, event, producer, store, consumer, settings, exc, attempt,
+                    lease, lost,
                 )
                 return
             last_error: Exception = exc
@@ -315,7 +386,8 @@ async def handle_record(
                 )
             )
             await _publish_failure(
-                record, event, producer, store, consumer, settings, failure, attempt
+                record, event, producer, store, consumer, settings, failure, attempt,
+                lease, lost,
             )
             return
 
@@ -347,12 +419,16 @@ async def _publish_failure(
     settings: Settings,
     failure: WorkerError,
     attempt: int,
+    lease: Any,
+    lost: asyncio.Event,
 ) -> None:
+    await _assert_lease(store, lease, lost)
     dead_letter = event.dead_letter_envelope(
         stage=failure.stage,
         code=failure.code,
         message=str(failure),
         attempt=attempt,
+        job_attempt=lease.attempt,
     )
     await producer.send_and_wait(
         settings.dead_letter_topic,
@@ -362,7 +438,8 @@ async def _publish_failure(
         ),
     )
     await asyncio.to_thread(
-        store.record, settings.consumer_group, event, "DEAD_LETTERED"
+        store.record, settings.consumer_group, event, "DEAD_LETTERED",
+        None, event.job_id, lease.token,
     )
     await _commit(record, consumer)
     log.error(
@@ -415,6 +492,34 @@ async def _commit(record: Any, consumer: Any) -> None:
     await consumer.commit(
         {partition: OffsetAndMetadata(record.offset + 1, "")}
     )
+
+
+async def _rewind(record: Any, consumer: Any) -> None:
+    consumer.seek(TopicPartition(record.topic, record.partition), record.offset)
+
+
+async def _renew_lease(store: Any, lease: Any, settings: Settings, lost: asyncio.Event) -> None:
+    while True:
+        await asyncio.sleep(settings.job_lease_heartbeat_seconds)
+        try:
+            renewed = await asyncio.to_thread(
+                store.renew_lease, lease.job_id, lease.token, settings.job_lease_seconds
+            )
+        except Exception:
+            log.exception("Worker lease renewal failed", extra={"job_id": str(lease.job_id)})
+            lost.set()
+            return
+        if not renewed:
+            lost.set()
+            return
+
+
+async def _assert_lease(store: Any, lease: Any, lost: asyncio.Event) -> None:
+    if lost.is_set() or not await asyncio.to_thread(
+        store.lease_is_current, lease.job_id, lease.token
+    ):
+        lost.set()
+        raise LeaseLost()
 
 
 def _retry_delay(attempt: int) -> float:

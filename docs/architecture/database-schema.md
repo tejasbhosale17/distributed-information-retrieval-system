@@ -9,7 +9,13 @@ to earlier content still creates a new immutable version.
 
 ## Ownership
 
-The `platform-api` service owns all PostgreSQL tables and database migrations. The Python worker may read canonical metadata only through a documented database view or API or may use a narrow worker projection. To avoid coupling, worker write operations should be limited to durable processing receipts and canonical status updates exposed through an API/integration boundary once implemented.
+The `platform-api` service owns the PostgreSQL schema and Flyway migrations.
+The Python worker uses a deliberately narrow shared-database contract: it reads
+the current immutable document version, owns processing receipts and
+fingerprints, and claims/renews its ingestion-job lease with a fencing token.
+The Java control plane owns job history, retry recovery, replay links, dead
+letters, pause state, and reconciliation records. This is a shared database
+boundary for the MVP, not separate service-owned schemas.
 
 ## Tables
 
@@ -160,9 +166,14 @@ A receipt is written for duplicate, stale and successful events so no event is r
 `V2__document_worker_receipts.sql` provisions the receipt table for the Python
 worker. The same migration adds `document_processing_fingerprints`, keyed by
 document/version, to support durable exact and SimHash near-duplicate checks.
-The Java platform API remains the owner of the migration history; the worker
-only uses these narrow processing tables and reads `documents.current_version`
-to reject stale events.
+The Java platform API remains the owner of the migration history.
+
+`V3__control_plane.sql` adds the job lease token/expiry, retry limits and error
+details; `dead_letter_events`, `control_event_receipts`, `pipeline_control`,
+`reconciliation_runs` and `reconciliation_items`. `V4` adds
+`ingestion_jobs.replayed_by_job_id` to make failed-job replay single-create
+under repeated operator requests. Indexer DLT safe failure metadata is stored
+with the original event, keyed by source topic and event ID.
 
 ### `idempotency_requests`
 
@@ -202,18 +213,23 @@ CREATE TABLE reconciliation_runs (
 
 ## Job state machine
 
-Valid transitions:
+Observed job flow:
 
-- `PENDING_UPLOAD -> PENDING_OUTBOX -> QUEUED -> PROCESSING -> INDEXING -> COMPLETED`
-- transient `RETRY_WAIT`, `REPLAY_REQUESTED`
-- terminal `FAILED`, `DELETED`, `CANCELLED`
-- `PENDING_OUTBOX -> RETRY_WAIT -> PENDING_OUTBOX`
-- `PROCESSING -> RETRY_WAIT -> PROCESSING`
-- `INDEXING -> RETRY_WAIT -> INDEXING`
-- `PROCESSING|INDEXING|RETRY_WAIT -> FAILED`
-- `COMPLETED -> REPLAY_REQUESTED -> QUEUED` for explicit reprocessing/reindex
+- `PENDING_OUTBOX -> QUEUED -> PROCESSING -> INDEXING -> COMPLETED`
+- An expired processing lease moves the job to `RETRY_WAIT`; delivery of the
+  uncommitted Kafka record claims a new lease and increments `attempt`.
+- A matching current-attempt DLT changes a nonterminal job to `FAILED`.
+- Failed-job replay creates a new `PENDING_OUTBOX` job and links it from the
+  source job; replay does not mutate the failed job back to active.
+- Stale document versions may become `CANCELLED`. Logical deletion is a
+  document status (`DELETED`); the job becomes `COMPLETED` after the indexed
+  tombstone event.
 
-No transition is applied without append-only history, a reason and optimistic lock or atomic lease check.
+The worker's record transaction locks and validates state, lease token and
+expiry before writing its receipt/fingerprint. Control events are deduplicated
+and fenced by `jobAttempt`. Job history records control-plane transitions;
+there is not yet a database-enforced complete state-transition graph, and
+indexer writes remain outside PostgreSQL transactions.
 
 ## Consistency constraints
 

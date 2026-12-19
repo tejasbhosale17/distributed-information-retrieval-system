@@ -16,6 +16,8 @@ spring:
       acks: all
 indexer:
   topic: ${INDEXER_TOPIC:document.processing.completed.v1}
+  completion-topic: ${INDEXER_COMPLETION_TOPIC:document.index.completed.v1}
+  completion-publish-timeout-ms: ${INDEXER_COMPLETION_PUBLISH_TIMEOUT_MS:10000}
   dead-letter-topic: ${INDEXER_DLT:document.index.dlq.v1}
   retry-interval-ms: ${INDEXER_RETRY_INTERVAL_MS:1000}
   retry-attempts: ${INDEXER_RETRY_ATTEMPTS:3}

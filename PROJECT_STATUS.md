@@ -6,13 +6,19 @@ Last updated: 2026-12-20
 
 The Java ingestion service, local infrastructure foundation, document
 processing, local multilingual embedding service, and Java vector index mapping
-are implemented. Phase 2 remains **in progress** because URL ingestion and
-distributed rate limiting are outstanding. Phase 3 remains **in progress**:
-job status updates, controlled v1-to-v2 alias migration, replay and
-reconciliation remain unimplemented. Phases 4 and 5 have working keyword,
-semantic and hybrid retrieval, including a verified live ingestion-to-search
-pipeline. Phase 5 remains **in progress** pending retrieval-quality evaluation
-and benchmark fixtures.
+are implemented. The control plane now tracks job transitions through indexing,
+recovers expired worker leases, supports failed-job replay, DLT inspection,
+current-index reprocessing, bounded reconciliation, pause/resume and operational
+statistics. Phase 6 remains **in progress**: real PostgreSQL outage injection,
+live OpenSearch outage/recovery, direct Python-store concurrent claim testing
+and graceful-shutdown verification remain. A PostgreSQL row-lock claim race is
+covered separately with Testcontainers. Reindexing intentionally targets the current active index and does not
+perform physical generation creation or alias switching. Phase 2 remains
+**in progress** for URL ingestion and distributed rate limiting; phase 3
+remains **in progress** for controlled v1-to-v2 alias migration. Phases 4 and 5
+have working keyword, semantic and hybrid retrieval, including a verified live
+pipeline. Phase 5 remains **in progress** pending relevance evaluation and
+benchmark fixtures.
 
 ## Phase status
 
@@ -20,10 +26,10 @@ and benchmark fixtures.
 |---|---|---|
 | 1. Architecture and foundation | Complete | Compose dev and benchmark profiles validate |
 | 2. Document ingestion | In progress | Requested ingestion scope implemented and tested; planned URL ingestion and distributed rate limiting remain unimplemented |
-| 3. Processing and indexing | In progress | Local embeddings and vector-aware v2 indexing implemented; migration, downstream job state and reconciliation remain outstanding |
+| 3. Processing and indexing | In progress | Local embeddings and vector-aware v2 indexing implemented; existing-volume migration remains outstanding |
 | 4. Keyword retrieval | In progress | Keyword API and educational algorithms implemented and verified; date-range and arbitrary JSON metadata filters are not supported by the current index mapping |
 | 5. Semantic and hybrid retrieval | In progress | Semantic/hybrid APIs, RRF, scoped Redis cache and end-to-end pipeline verified; ground-truth quality evaluation remains outstanding |
-| 6. Control plane and reliability | Not started | No replay, reconciliation or control API |
+| 6. Control plane and reliability | In progress | Durable job observers, lease fencing/recovery, replay, DLT inspection, reindex, reconciliation, pause/resume and stats implemented; outage/concurrency/shutdown fault matrix remains incomplete |
 | 7. Optional RAG | Not started | Optional extension |
 | 8. Observability and deployment | Not started | No application dashboards or Kubernetes deployment |
 | 9. Benchmarking | Not started | No performance or quality results claimed |
@@ -63,13 +69,18 @@ and benchmark fixtures.
 - The completion event contains model ID, immutable revision and dimension;
   the referenced S3 artifact contains each chunk vector. The Kafka event does
   not carry chunk text or vectors.
+- Worker claims increment the job attempt and carry a lease token. Lease renewal
+  and final receipt/fingerprint writes validate that token; expired leases are
+  recoverable. The worker rewinds rather than commits while the pipeline is
+  paused or when it loses its lease.
 - Flyway V2 adds durable worker receipts and fingerprints. The Java service
   must start and apply migrations before the worker can persist processing
   state.
 - The worker persists bounded processed artifacts containing document metadata,
   chunk text and embeddings in S3, and publishes their keys in completion
-  events. Deletes produce completion events without artifacts. It does not
-  update Java ingestion job statuses.
+  events. Deletes produce completion events without artifacts. Platform
+  observers now use processing/index completion events to update durable job
+  state.
 
 ## Implemented indexing
 
@@ -131,9 +142,29 @@ and benchmark fixtures.
   cover indexed fields only; per-document/tenant authorization is not
   implemented.
 
+## Implemented control plane
+
+- Durable job inspection and status transitions consume worker processing and
+  index completion events. Control events are deduplicated by event ID and
+  fenced by `jobAttempt`; index completion is emitted after OpenSearch success.
+- Worker leases include a random fencing token and expiry. Expired processing
+  leases are moved to retry or failed state, and stale workers cannot persist
+  receipts/fingerprints. The worker rewinds records when paused or when a lease
+  is lost.
+- Operators can inspect jobs/history/dead-letter metadata, replay failed
+  current-version jobs, reindex into the configured active index, reconcile a
+  bounded page against the read alias, pause/resume ingestion workers and view
+  operational counts. Routes require `control.admin`.
+- Replay is idempotently linked to its source failed job. Reindex and reconcile
+  are repeatable, without request idempotency keys. Current-index reprocessing
+  does not create an index generation or switch aliases.
+- Indexer retries use bounded exponential backoff; DLT sends must be confirmed.
+  Index DLT failure headers are persisted by the control plane. End-to-end
+  delivery remains at least once, not exactly once.
+
 ## Validation results
 
-- Root Maven reactor `.\mvnw.cmd -B -ntp package`: **73 tests, 0 failures,
+- Root Maven reactor `.\mvnw.cmd -B -ntp package`: **86 tests, 0 failures,
   4 skipped** across retrieval algorithms, platform API, indexing and search.
   The skipped cases are optional indexing tests; all executed tests passed.
 - Live `indexing-e2e` Testcontainers pipeline: **1 test passed, 0 skipped**.
@@ -141,13 +172,25 @@ and benchmark fixtures.
   real model vectors, verified keyword/semantic/hybrid retrieval and source
   filtering, observed a Redis hybrid cache hit, then updated/deleted the
   document and replayed a stale event without restoring obsolete search hits.
-  The test also verified both dead-letter topics remained empty.
+  The test verified both dead-letter topics remained empty and that the
+  ingestion job reached `COMPLETED` after the indexing completion event.
 - Search-service coverage in the root reactor: **24 tests, 0 failures,
   0 skipped**, including Redis integration, vector validation, embedding
   timeout/failure handling, RRF and OpenSearch ANN integration.
-- Current document-worker suite: **35 passed, 1 skipped**. The skip is the
-  authenticated Java-ingestion integration test, which requires an API URL and
-  JWT not configured for this run.
+- Current document-worker suite: **38 passed, 1 skipped**. The skip is the
+  optional authenticated Java-ingestion integration test, gated on a
+  configured API URL and JWT. Unit tests also cover an unavailable PostgreSQL
+  job-claim operation, paused-worker offset rewind and stale-lease fencing.
+- Control-plane platform suite: **27 tests, 0 failures, 0 errors, 0 skipped**,
+  including Testcontainers PostgreSQL/Kafka/MinIO migrations and coverage for
+  replay deduplication, duplicate completion events, stale DLT fencing,
+  concurrent claims, OpenSearch outage handling, lease recovery,
+  reconciliation, and admin authorization.
+- Indexer suite: **26 tests, 0 failures, 0 errors, 4 skipped**, including
+  completion-event publication, confirmed DLT publication, external
+  OpenSearch integration and Kafka container retry behavior.
+- The real embedding service was started from the existing local image/model
+  cache for the end-to-end run and stopped afterward.
 - Embedding API/configuration Pytest suite: **5 passed**. The pinned-model CPU
   smoke test: **1 passed**; it generated and validated two real 384-D
   multilingual vectors.
@@ -159,11 +202,6 @@ and benchmark fixtures.
   Peak process RSS was 812,796 kB, with about 600 MiB current Docker memory
   under the 2 GiB dev limit. This one-batch observation is not a sustained
   benchmark.
-- The Java indexer suite passed with **22 tests, 0 failures and 4 skipped**
-  in the root reactor. A separate Java integration test against the running OpenSearch 2.19.1
-  passed (**1 test, 0 skipped**) using an isolated temporary index; it verified
-  atomic version/tombstone behavior and the 384-D nested vector mapping. The
-  test removed its temporary index.
 - Dev and benchmark Compose profiles passed `config --quiet`; the embedding
   image built successfully. The embedding service and OpenSearch were started
   for live tests and both reported healthy, then stopped after validation.
@@ -204,15 +242,34 @@ and benchmark fixtures.
   out-of-version-order records. Worker and indexer deduplicate and enforce
   document versions. The single-event relay retries indefinitely with bounded
   backoff; outbox age needs operational monitoring.
-- The worker does not update Java job status. Deletion hides search records
-  using a retained tombstone; it does not remove stored objects. Operator
-  replay and reconciliation remain unimplemented. Historical completion
-  events without artifact keys need reprocessing.
+- Processing/index completion and DLT observers update job/document states
+  using durable event receipts and attempt fencing. Repeated failed-job replay
+  returns the existing replay job. Reindex and reconcile are repeatable
+  operations without request-key idempotency; DLT raw payloads are retained in
+  PostgreSQL but the list endpoint exposes only bounded metadata.
+- Reconciliation examines only a bounded PostgreSQL document page through the
+  configured read alias. It queues missing/behind live versions and reports an
+  index version ahead of PostgreSQL; it does not enumerate OpenSearch-only
+  documents. Manual reindex and replay use the currently configured physical
+  index. A two-phase generation build and alias switch remain out of scope.
+- Worker leases fence PostgreSQL receipt/fingerprint writes, but cannot fence
+  an S3 artifact write or Kafka publish already in flight after lease loss.
+  Those side effects are idempotent/versioned or may leave an orphan artifact.
+  The Testcontainers suite verifies one winner under concurrent PostgreSQL
+  row-lock claims, but does not invoke Python `PostgresStore` concurrently.
+  Real PostgreSQL outage injection, hard worker termination and full
+  graceful-shutdown behavior still need dedicated fault-injection tests.
+- Indexer retries use bounded exponential backoff and confirmed DLT publishing;
+  no circuit breaker is implemented. Completion events are synchronously
+  published with a bounded wait. A timeout may leave an in-flight broker send,
+  so retries can duplicate delivery; deterministic event IDs and control-plane
+  receipts make duplicate completion events harmless.
 - New Compose deployments provision the `atomic-document-v2` index. Existing
   persistent volumes may still have the older `documents-v1-000001` index and
-  aliases. The v2 index can be created beside it, but a controlled reprocess,
-  validation and atomic alias switch are still required; never silently
-  repoint existing aliases. Alias filters do not protect direct OpenSearch
+  aliases. The v2 index can be created beside it, but a controlled generation reprocess,
+  validation and atomic alias switch are still required; the control-plane
+  reindex operation alone only targets the configured current index. Never
+  silently repoint existing aliases. Alias filters do not protect direct OpenSearch
   GET-by-ID calls.
 - Non-loopback OpenSearch connections require HTTPS and credentials, so the
   existing insecure Compose endpoint needs a secure proxy or a separate
@@ -329,3 +386,23 @@ requests, validation commands and operator recovery procedures.
   cache-hit assertions; explicit search/indexer test configuration.
 - `ARCHITECTURE.md`, `IMPLEMENTATION_PLAN.md`, `PROJECT_STATUS.md`,
   `docs/architecture/api-contracts.md` and `docs/architecture/opensearch-index.md`.
+
+## Files created or modified for the control plane
+
+- `services/platform-api/src/main/java/com/retrieval/platform/control/`:
+  `ControlPlaneService.java`, `ControlPlaneController.java` and
+  `OpenSearchReconciliation.java`.
+- `services/platform-api/src/main/resources/db/migration/`:
+  `V3__control_plane.sql` and `V4__control_plane_replay_idempotency.sql`;
+  platform security/configuration and `IngestionIntegrationTest.java`.
+- `services/indexing-service/`: `IndexCompletionPublisher.java`, completion
+  topic and timeout settings, bounded exponential Kafka retries, DLT failure
+  headers, and JUnit coverage.
+- `workers/document-processing/`: lease claim/renewal/fencing, pause handling,
+  attempt metadata and tests for lease-loss fencing.
+- `tests/indexing-e2e/`: end-to-end assertion for job completion after indexing.
+- `ARCHITECTURE.md`, `IMPLEMENTATION_PLAN.md`, `PROJECT_STATUS.md`,
+  `docs/architecture/api-contracts.md`, `docs/architecture/database-schema.md`,
+  `docs/architecture/kafka-topics.md`, `docs/infrastructure/control-plane.md`,
+  `docs/infrastructure/document-worker.md` and
+  `docs/infrastructure/ingestion-service.md`.

@@ -95,6 +95,7 @@ class IngestionEvent:
         embedding_model: str | None = None,
         embedding_model_revision: str | None = None,
         embedding_dimension: int | None = None,
+        job_attempt: int = 1,
     ) -> dict[str, Any]:
         output_id = uuid.uuid5(self.event_id, "DocumentProcessingCompleted")
         payload = {
@@ -129,11 +130,13 @@ class IngestionEvent:
             "documentVersion": self.document_version,
             "contentHash": self.content_hash,
             "jobId": str(self.job_id),
+            "jobAttempt": job_attempt,
             "payload": payload,
         }
 
     def dead_letter_envelope(
-        self, *, stage: str, code: str, message: str, attempt: int
+        self, *, stage: str, code: str, message: str, attempt: int,
+        job_attempt: int = 1,
     ) -> dict[str, Any]:
         envelope = json.loads(json.dumps(self.original_envelope))
         envelope["failure"] = {
@@ -145,6 +148,7 @@ class IngestionEvent:
             "retryable": False,
             "occurredAt": datetime.now(timezone.utc).isoformat(),
         }
+        envelope["jobAttempt"] = job_attempt
         return envelope
 
 

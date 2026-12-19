@@ -22,22 +22,26 @@ class DocumentProcessor {
     private final ObjectMapper mapper;
     private final ArtifactStore artifacts;
     private final OpenSearchIndex index;
+    private final IndexCompletionPublisher completionPublisher;
     private final IndexerProperties properties;
 
-    DocumentProcessor(ObjectMapper mapper, ArtifactStore artifacts, OpenSearchIndex index, IndexerProperties properties) {
+    DocumentProcessor(ObjectMapper mapper, ArtifactStore artifacts, OpenSearchIndex index,
+            IndexCompletionPublisher completionPublisher, IndexerProperties properties) {
         this.mapper = mapper;
         this.artifacts = artifacts;
         this.index = index;
+        this.completionPublisher = completionPublisher;
         this.properties = properties;
     }
 
     @KafkaListener(topics = "${indexer.topic}")
     void consume(List<ConsumerRecord<String, String>> records, Acknowledgment acknowledgment) throws Exception {
-        var documents = new ArrayList<OpenSearchIndex.Document>(records.size());
+        var documents = new ArrayList<PreparedDocument>(records.size());
         for (int i = 0; i < records.size(); i++) {
             var record = records.get(i);
             try {
-                documents.add(prepare(record.value(), record.key()));
+                JsonNode event = mapper.readTree(record.value());
+                documents.add(new PreparedDocument(event, prepare(record.value(), record.key())));
             } catch (Exception failure) {
                 writePrepared(documents);
                 throw new BatchListenerFailedException("Failed to prepare document", failure, i);
@@ -47,14 +51,28 @@ class DocumentProcessor {
         acknowledgment.acknowledge();
     }
 
-    private void writePrepared(List<OpenSearchIndex.Document> documents) throws Exception {
-        if (documents.isEmpty()) return;
+    private void writePrepared(List<PreparedDocument> prepared) throws Exception {
+        if (prepared.isEmpty()) return;
+        var documents = prepared.stream().map(PreparedDocument::document).toList();
+        int indexed = documents.size();
         try {
             index.writeBatch(documents);
         } catch (OpenSearchIndex.BulkItemException failure) {
+            indexed = failure.index();
+            publishCompletions(prepared, indexed);
             throw new BatchListenerFailedException("Bulk item failed", failure, failure.index());
         }
+        publishCompletions(prepared, indexed);
     }
+
+    private void publishCompletions(List<PreparedDocument> prepared, int count) throws Exception {
+        for (int i = 0; i < count; i++) {
+            PreparedDocument item = prepared.get(i);
+            completionPublisher.publish(item.event(), item.document());
+        }
+    }
+
+    private record PreparedDocument(JsonNode event, OpenSearchIndex.Document document) {}
 
     OpenSearchIndex.Document prepare(String value, String key) throws Exception {
         JsonNode event = mapper.readTree(value);

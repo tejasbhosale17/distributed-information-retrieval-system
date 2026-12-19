@@ -39,6 +39,7 @@ class InfrastructureConfiguration {
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers("/actuator/health", "/actuator/health/**").permitAll()
+                        .requestMatchers("/api/v1/control/**").hasAuthority("SCOPE_control.admin")
                         .requestMatchers(org.springframework.http.HttpMethod.GET, "/api/v1/documents/**")
                         .hasAuthority("SCOPE_documents.read")
                         .requestMatchers("/api/v1/documents/**").hasAuthority("SCOPE_documents.write")

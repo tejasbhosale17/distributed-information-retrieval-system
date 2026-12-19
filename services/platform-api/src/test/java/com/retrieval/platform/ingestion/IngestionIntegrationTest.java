@@ -1,11 +1,15 @@
 package com.retrieval.platform.ingestion;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -19,6 +23,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.retrieval.platform.outbox.OutboxRelay;
+import com.retrieval.platform.control.ControlPlaneService;
+import com.retrieval.platform.control.OpenSearchReconciliation;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
@@ -34,6 +40,7 @@ import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.junit.jupiter.api.BeforeEach;
@@ -68,7 +75,8 @@ import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 @SpringBootTest(properties = {
         "JWT_ISSUER_URI=https://issuer.example",
         "JWT_AUDIENCE=platform-api",
-        "ingestion.outbox.poll-ms=600000"
+        "ingestion.outbox.poll-ms=600000",
+        "control-plane.recovery.poll-ms=600000"
 })
 @AutoConfigureMockMvc
 @Testcontainers
@@ -122,6 +130,8 @@ class IngestionIntegrationTest {
     @Autowired JdbcTemplate db;
     @Autowired S3Client s3;
     @Autowired OutboxRelay relay;
+    @Autowired ControlPlaneService controlPlane;
+    @MockBean OpenSearchReconciliation reconciler;
     @MockBean JwtDecoder jwtDecoder;
     @SpyBean ObjectStorage storage;
     @Autowired TransactionTemplate transaction;
@@ -403,6 +413,237 @@ class IngestionIntegrationTest {
         assertThat(db.queryForObject("select status from documents where id=?", String.class, id)).isEqualTo("QUEUED");
     }
 
+    @Test
+    void deadLetterIsDurableIdempotentInspectableAndReplayCreatesNewJob() throws Exception {
+        JsonNode accepted = create("control-dlt", DOCUMENT);
+        UUID jobId = UUID.fromString(accepted.path("jobId").asText());
+        UUID documentId = UUID.fromString(accepted.path("documentId").asText());
+        db.update("""
+                UPDATE ingestion_jobs SET state='PROCESSING', attempt=1, lease_owner='worker',
+                       lease_token=?, lease_expires_at=now()+interval '1 minute' WHERE id=?
+                """, UUID.randomUUID(), jobId);
+        UUID dltEvent = UUID.randomUUID();
+        String dlt = """
+                {"schemaVersion":"1.0","eventId":"%s","eventType":"DocumentIngestionRequested",
+                 "documentId":"%s","documentVersion":1,"jobId":"%s","jobAttempt":1,
+                 "payload":{"operation":"UPSERT"},
+                 "failure":{"component":"document-worker","stage":"PROCESSING",
+                   "code":"EMBEDDING_UNAVAILABLE","message":"retry exhausted","attempt":5}}
+                """.formatted(dltEvent, documentId, jobId);
+        controlPlane.processingDeadLetter(dlt);
+        controlPlane.processingDeadLetter(dlt);
+        assertThat(db.queryForObject("select state from ingestion_jobs where id=?", String.class, jobId))
+                .isEqualTo("FAILED");
+        assertThat(db.queryForObject("select count(*) from dead_letter_events where event_id=?",
+                Long.class, dltEvent)).isEqualTo(1);
+        mvc.perform(get("/api/v1/control/jobs/{id}", jobId).with(controlAdmin()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.state").value("FAILED"))
+                .andExpect(jsonPath("$.deadLetters[0].code").value("EMBEDDING_UNAVAILABLE"));
+
+        Map<String, Object> replay = controlPlane.replay(jobId, "integration-admin");
+        UUID replayJob = (UUID) replay.get("jobId");
+        assertThat(replayJob).isNotEqualTo(jobId);
+        Map<String, Object> repeatedReplay = controlPlane.replay(jobId, "integration-admin");
+        assertThat(repeatedReplay.get("jobId")).isEqualTo(replayJob);
+        assertThat(repeatedReplay.get("replayed")).isEqualTo(true);
+        assertThat(db.queryForObject("select count(*) from ingestion_jobs where replayed_by_job_id is not null",
+                Integer.class)).isEqualTo(1);
+        assertThat(db.queryForObject("select state from ingestion_jobs where id=?", String.class, replayJob))
+                .isEqualTo("PENDING_OUTBOX");
+        assertThat(db.queryForObject("select payload->'payload'->>'operation' from outbox_events where job_id=?",
+                String.class, replayJob)).isEqualTo("REINDEX");
+        assertThat(db.queryForObject("select replayed_at is not null from dead_letter_events where event_id=?",
+                Boolean.class, dltEvent)).isTrue();
+    }
+
+    @Test
+    void staleDeadLetterAttemptIsRecordedWithoutFailingCurrentAttempt() throws Exception {
+        JsonNode accepted = create("control-stale-dlt", DOCUMENT);
+        UUID jobId = UUID.fromString(accepted.path("jobId").asText());
+        UUID documentId = UUID.fromString(accepted.path("documentId").asText());
+        db.update("UPDATE ingestion_jobs SET state='PROCESSING', attempt=2 WHERE id=?", jobId);
+        String dlt = """
+                {"schemaVersion":"1.0","eventId":"%s","eventType":"DocumentProcessingFailed",
+                 "documentId":"%s","documentVersion":1,"jobId":"%s","jobAttempt":1,
+                 "failure":{"component":"document-worker","stage":"PROCESSING",
+                   "code":"OLD_ATTEMPT","message":"stale failure","attempt":5}}
+                """.formatted(UUID.randomUUID(), documentId, jobId);
+
+        controlPlane.processingDeadLetter(dlt);
+
+        assertThat(db.queryForObject("select state from ingestion_jobs where id=?", String.class, jobId))
+                .isEqualTo("PROCESSING");
+        assertThat(db.queryForObject("select count(*) from dead_letter_events where job_id=?",
+                Integer.class, jobId)).isEqualTo(1);
+    }
+
+    @Test
+    void duplicateIndexCompletionEventsAreAppliedOnce() throws Exception {
+        JsonNode accepted = create("control-duplicate-index", DOCUMENT);
+        UUID jobId = UUID.fromString(accepted.path("jobId").asText());
+        UUID documentId = UUID.fromString(accepted.path("documentId").asText());
+        db.update("UPDATE ingestion_jobs SET state='INDEXING', attempt=1 WHERE id=?", jobId);
+        UUID eventId = UUID.randomUUID();
+        String completion = """
+                {"schemaVersion":"1.0","eventId":"%s","eventType":"DocumentIndexCompleted",
+                 "documentId":"%s","documentVersion":1,"jobId":"%s","jobAttempt":1,
+                 "payload":{"deleted":false}}
+                """.formatted(eventId, documentId, jobId);
+
+        controlPlane.indexCompleted(completion);
+        controlPlane.indexCompleted(completion);
+
+        assertThat(db.queryForObject("select state from ingestion_jobs where id=?", String.class, jobId))
+                .isEqualTo("COMPLETED");
+        assertThat(db.queryForObject("""
+                select count(*) from control_event_receipts
+                where consumer_group='platform-control-plane-v1' and event_id=?
+                """, Integer.class, eventId)).isEqualTo(1);
+        assertThat(db.queryForObject("select status from documents where id=?", String.class, documentId))
+                .isEqualTo("COMPLETED");
+    }
+
+    @Test
+    void concurrentClaimsForOneJobCreateOnlyOneLiveLease() throws Exception {
+        JsonNode accepted = create("control-concurrent-claim", DOCUMENT);
+        UUID jobId = UUID.fromString(accepted.path("jobId").asText());
+        db.update("UPDATE ingestion_jobs SET state='QUEUED' WHERE id=?", jobId);
+        CountDownLatch start = new CountDownLatch(1);
+
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var first = executor.submit(() -> tryClaim(jobId, start));
+            var second = executor.submit(() -> tryClaim(jobId, start));
+            start.countDown();
+            int claimed = (first.get(10, TimeUnit.SECONDS) ? 1 : 0)
+                    + (second.get(10, TimeUnit.SECONDS) ? 1 : 0);
+
+            assertThat(claimed).isEqualTo(1);
+            assertThat(db.queryForObject("select attempt from ingestion_jobs where id=?", Integer.class, jobId))
+                    .isEqualTo(1);
+            assertThat(db.queryForObject("select lease_token from ingestion_jobs where id=?", UUID.class, jobId))
+                    .isNotNull();
+        }
+    }
+
+    private boolean tryClaim(UUID jobId, CountDownLatch start) throws Exception {
+        start.await();
+        return transaction.execute(status -> {
+            Map<String, Object> job = db.queryForMap(
+                    "select state, attempt from ingestion_jobs where id=? for update", jobId);
+            if (!List.of("PENDING_OUTBOX", "QUEUED").contains(job.get("state"))) return false;
+            return db.update("""
+                    update ingestion_jobs set state='PROCESSING', attempt=attempt+1,
+                           lease_owner=?, lease_token=?, lease_expires_at=now()+interval '30 seconds'
+                    where id=? and state=?
+                    """, "claim-test", UUID.randomUUID(), jobId, job.get("state")) == 1;
+        });
+    }
+
+    @Test
+    void opensearchUnavailableMarksReconciliationRunFailed() throws Exception {
+        create("control-reconcile-outage", DOCUMENT);
+        when(reconciler.versions(anyList())).thenThrow(new IllegalStateException("dependency offline"));
+
+        assertThatThrownBy(() -> controlPlane.reconcile(20, "integration-admin", reconciler))
+                .isInstanceOf(com.retrieval.platform.ingestion.ApiException.class)
+                .hasMessageContaining("OpenSearch reconciliation dependency failed");
+        assertThat(db.queryForObject("""
+                select count(*) from reconciliation_runs
+                where requested_by='integration-admin' and state='FAILED'
+                  and error_code='OPENSEARCH_UNAVAILABLE'
+                """, Integer.class)).isEqualTo(1);
+    }
+
+    @Test
+    void indexingDeadLetterHeadersArePersistedForOperatorInspection() throws Exception {
+        JsonNode accepted = create("control-index-dlt", DOCUMENT);
+        UUID jobId = UUID.fromString(accepted.path("jobId").asText());
+        UUID documentId = UUID.fromString(accepted.path("documentId").asText());
+        db.update("UPDATE ingestion_jobs SET state='INDEXING', attempt=1 WHERE id=?", jobId);
+        UUID eventId = UUID.randomUUID();
+        String payload = """
+                {"schemaVersion":"1.0","eventId":"%s","eventType":"DocumentProcessingCompleted",
+                 "documentId":"%s","documentVersion":1,"jobId":"%s","jobAttempt":1}
+                """.formatted(eventId, documentId, jobId);
+        var record = new ConsumerRecord<>("document.index.dlq.v1", 0, 0,
+                documentId.toString(), payload);
+        record.headers().add("control-failure-code", "INDEXING_FAILED".getBytes(StandardCharsets.UTF_8));
+        record.headers().add("control-failure-stage", "INDEX".getBytes(StandardCharsets.UTF_8));
+        record.headers().add("control-failure-message", "Indexing retries exhausted".getBytes(StandardCharsets.UTF_8));
+        record.headers().add("control-failure-attempt", "3".getBytes(StandardCharsets.UTF_8));
+
+        controlPlane.indexingDeadLetter(record);
+
+        assertThat(db.queryForObject("select failure_code from dead_letter_events where event_id=?",
+                String.class, eventId)).isEqualTo("INDEXING_FAILED");
+        assertThat(db.queryForObject("select attempt from dead_letter_events where event_id=?",
+                Integer.class, eventId)).isEqualTo(3);
+        assertThat(db.queryForObject("select state from ingestion_jobs where id=?", String.class, jobId))
+                .isEqualTo("FAILED");
+    }
+
+    @Test
+    void expiredLeasesTransitionToRetryAndThenFailAtAttemptLimit() throws Exception {
+        JsonNode accepted = create("control-expired", DOCUMENT);
+        UUID jobId = UUID.fromString(accepted.path("jobId").asText());
+        db.update("""
+                UPDATE ingestion_jobs SET state='PROCESSING', attempt=1, lease_owner='dead-worker',
+                       lease_token=?, lease_expires_at=now()-interval '1 second' WHERE id=?
+                """, UUID.randomUUID(), jobId);
+        controlPlane.recoverExpiredLeases();
+        assertThat(db.queryForObject("select state from ingestion_jobs where id=?", String.class, jobId))
+                .isEqualTo("RETRY_WAIT");
+        assertThat(db.queryForObject("select lease_token from ingestion_jobs where id=?", UUID.class, jobId))
+                .isNull();
+        assertThat(db.queryForObject("select count(*) from job_history where job_id=? and to_state='RETRY_WAIT'",
+                Long.class, jobId)).isEqualTo(1);
+
+        db.update("""
+                UPDATE ingestion_jobs SET state='INDEXING', attempt=max_attempts, lease_expires_at=now()-interval '1 second'
+                WHERE id=?
+                """, jobId);
+        controlPlane.recoverExpiredLeases();
+        assertThat(db.queryForObject("select state from ingestion_jobs where id=?", String.class, jobId))
+                .isEqualTo("FAILED");
+        assertThat(db.queryForObject("select status from documents where id=?",
+                String.class, UUID.fromString(accepted.path("documentId").asText()))).isEqualTo("FAILED");
+    }
+
+    @Test
+    void reindexAndReconciliationQueueCurrentVersionIntoConfiguredIndex() throws Exception {
+        JsonNode accepted = create("control-reindex", DOCUMENT);
+        UUID documentId = UUID.fromString(accepted.path("documentId").asText());
+        Map<String, Object> reindex = controlPlane.reindex(documentId, 20, "integration-admin");
+        assertThat(reindex.get("queued")).isEqualTo(1);
+        UUID reindexJob = db.queryForObject(
+                "select id from ingestion_jobs where document_id=? order by created_at desc limit 1", UUID.class, documentId);
+        assertThat(db.queryForObject(
+                "select payload->'payload'->>'operation' from outbox_events where job_id=?",
+                String.class, reindexJob)).isEqualTo("REINDEX");
+
+        when(reconciler.versions(anyList())).thenReturn(Map.of());
+        Map<String, Object> result = controlPlane.reconcile(20, "integration-admin", reconciler);
+        assertThat(result.get("requeued")).isEqualTo(1);
+        UUID runId = (UUID) result.get("runId");
+        assertThat(controlPlane.reconciliation(runId).get("state")).isEqualTo("COMPLETED");
+        verify(reconciler).versions(List.of(documentId));
+    }
+
+    @Test
+    void controlPlaneEndpointsRequireAdminScopeAndReportStatistics() throws Exception {
+        mvc.perform(get("/api/v1/control/stats").with(read()))
+                .andExpect(status().isForbidden());
+        mvc.perform(post("/api/v1/control/pipeline/pause").with(controlAdmin())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"reason\":\"maintenance\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.paused").value(true));
+        mvc.perform(get("/api/v1/control/stats").with(controlAdmin()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.pipelinePaused").value(true));
+        mvc.perform(post("/api/v1/control/pipeline/resume").with(controlAdmin())
+                        .contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.paused").value(false));
+    }
+
     private JsonNode create(String key, String body) throws Exception {
         String response = mvc.perform(post("/api/v1/documents").with(write()).header("Idempotency-Key", key)
                         .contentType(MediaType.APPLICATION_JSON).content(body))
@@ -424,5 +665,9 @@ class IngestionIntegrationTest {
 
     private static RequestPostProcessor read() {
         return jwt().authorities(new SimpleGrantedAuthority("SCOPE_documents.read"));
+    }
+
+    private static RequestPostProcessor controlAdmin() {
+        return jwt().authorities(new SimpleGrantedAuthority("SCOPE_control.admin"));
     }
 }

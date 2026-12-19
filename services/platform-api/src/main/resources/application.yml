@@ -43,6 +43,21 @@ ingestion:
   outbox:
     topic: document.ingestion.requested.v1
     poll-ms: 1000
+    send-timeout-ms: 5000
+control-plane:
+  consumer-group: platform-control-plane-v1
+  processing-topic: document.processing.completed.v1
+  index-completed-topic: document.index.completed.v1
+  processing-dlt-topic: document.processing.dlq.v1
+  index-dlt-topic: document.index.dlq.v1
+  recovery:
+    poll-ms: 10000
+    lease-seconds: 120
+  index-name: ${INDEXER_INDEX:documents-indexer-v2}
+  read-alias: ${OPENSEARCH_READ_ALIAS:documents-read}
+  opensearch-url: ${OPENSEARCH_URL:http://localhost:9200}
+  opensearch-username: ${OPENSEARCH_USERNAME:}
+  opensearch-password: ${OPENSEARCH_PASSWORD:}
 management:
   endpoints:
     web:

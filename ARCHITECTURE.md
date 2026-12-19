@@ -288,10 +288,12 @@ The system provides at-least-once delivery. It does not claim exactly-once end-t
 
 - **Ingestion:** strong within PostgreSQL for metadata/job/outbox; object storage precedes or joins the transaction logically, with repair for upload failures.
 - **Processing:** eventual between PostgreSQL and OpenSearch.
-- **Search visibility:** a document becomes searchable after `INDEX_COMPLETED` and OpenSearch refresh.
+- **Search visibility and job completion:** the indexer emits `DocumentIndexCompleted` only after a successful versioned OpenSearch write and a confirmed Kafka send. The platform control plane updates the job after consuming that event; search visibility still depends on OpenSearch refresh.
 - **Updates:** an older version cannot overwrite a newer version in OpenSearch; consumer or reconciliation logic compares version metadata.
 - **Deletion:** logical deletion in PostgreSQL first, indexed document deletion second. Search code filters/deletes stale results; reconciliation repairs it.
 - **Outbox:** database commit then at-least-once publish; duplicates are protected by event ID.
+- **Control events:** platform observers persist event receipts and compare `jobAttempt`; old completion and DLT messages cannot complete or fail a newer job attempt. Failed-job replay creates a new job linked to its source, so repeated replay requests do not create duplicate jobs.
+- **Reindex and reconciliation:** both queue immutable document versions through the normal outbox into the configured current index. This approved MVP behavior does not create a physical generation or switch aliases. Reconciliation compares a bounded set from PostgreSQL with the read alias and does not discover OpenSearch-only documents.
 - **Cache:** Redis is optional and fail-open; successful non-empty results may be stale until TTL expires. Cache keys include authenticated subject/scopes, effective search parameters, model identity, alias, and the explicit operator-managed index generation. Alias changes require coordinated generation rotation; no automatic alias detection or distributed atomic switch is provided.
 
 ## 10. Failure recovery
@@ -302,19 +304,20 @@ The system provides at-least-once delivery. It does not claim exactly-once end-t
 | Outbox relay stopped | jobs remain in `PENDING_OUTBOX` | restart, resume, no duplicate side effect |
 | Worker crash | Kafka offset not committed after active message | redelivery with receipt/revision guards |
 | Processing permanent failure | retry, then DLT | replay after fix; create new job attempt |
-| OpenSearch unavailable | index event stays retryable | backoff and lease/DLT handling |
+| OpenSearch unavailable | index event retries with bounded exponential backoff; exhaustion reaches the indexing DLT | inspect the DLT and replay the failed document job after recovery |
 | Partial bulk failure | per-item failures recorded | reconcile or targeted replay |
 | PostgreSQL unavailable | request fails or readiness false | retry after dependency health restores |
 | Redis unavailable | cache bypass; bounded Redis failures do not block search | direct search; no circuit breaker is currently implemented |
 | Embedding service unavailable | semantic and hybrid return a sanitized retryable 503; hybrid does not silently become keyword-only | restore embedding service and retry with bounded client backoff |
 | S3 unavailable | ingestion upload fails before accepted transaction; existing status can retry upload | explicit retry job |
-| Worker termination mid-job | job lease expires; next worker claims job | idempotent re-processing |
+| Worker termination mid-job | uncommitted input is redelivered; expired database lease moves the job to `RETRY_WAIT` | next delivery claims a fresh token; stale token cannot persist receipt/fingerprint |
+| OpenSearch write succeeds but completion publish times out | source event is replayed; strict external document version makes the index write idempotent | deterministic completion event ID lets the control observer deduplicate |
 | Out-of-order event | old version is ignored or reconciled | reconciliation from canonical row |
 
 ## 11. Security boundaries
 
 - External HTTPS REST endpoints use JWT or OAuth2 Resource Server in Java services. MVP may use an enableable local test identity but no anonymous production profile.
-- Administrative control-plane endpoints require `ROLE_ADMIN` or a dedicated scope.
+- Administrative control-plane endpoints require the `control.admin` JWT scope; the deployment remains single-tenant.
 - Redis, Kafka, PostgreSQL and OpenSearch are private-network services, never public by default.
 - MinIO/S3 credentials are environment/secret references; `.env.example` contains placeholders only.
 - Upload controls: allowlist MIME/type/extension, byte limit, decompression limits and PDF parser limits.

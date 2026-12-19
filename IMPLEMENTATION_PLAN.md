@@ -188,22 +188,39 @@ corpus-wide hit counts, and metadata filtering is limited to indexed fields.
 
 **State model**
 
-`PENDING_UPLOAD -> PENDING_OUTBOX -> QUEUED -> PROCESSING -> INDEXING -> COMPLETED`
+`PENDING_OUTBOX -> QUEUED -> PROCESSING -> INDEXING -> COMPLETED`
 
-Terminal: `FAILED`, `DELETED`, `CANCELLED`. `RETRY_WAIT` and `REPLAY_REQUESTED` are transient. Every transition requires a reason and timestamp.
+`PROCESSING -> RETRY_WAIT -> PROCESSING` is the lease-recovery path.
+`FAILED` and `CANCELLED` are terminal job states; logical document deletion is
+reported as document status `DELETED` while its job completes after the
+versioned tombstone is indexed. Replay creates a new job linked to its failed
+source job. History is appended for observed transitions.
 
 **Acceptance criteria**
 
-- Lease expiry is claimed once and reprocessing is idempotent.
-- Failed-job replay creates a new attempt, not an in-place duplicate side effect.
-- Pause/resume applies backpressure without losing queued state.
-- Reindex uses a new index generation and alias switch only after validation.
-- Admin endpoints are deny-by-default.
-- Failure-injection tests cover Kafka, OpenSearch, Redis, worker crash, duplicates, out-of-order updates and partial bulk failures.
+- Worker claims increment attempts and carry lease tokens; stale tokens cannot
+  persist receipts or fingerprints. Expired processing leases are recovered in
+  bounded batches.
+- Failed-job replay creates a new job and event; repeating replay for the same
+  failed job returns that replay job instead of queuing another.
+- Pause/resume is durable in PostgreSQL; paused workers rewind rather than
+  commit fetched offsets.
+- Reindexing and reconciliation reprocess into the configured current index.
+  Physical generation creation and alias switching are explicitly not part of
+  this phase.
+- Control routes require `control.admin`; job transitions are fenced by event
+  ID and attempt. DLT metadata is durably inspectable.
+- Integration coverage includes expired leases, repeated replay, stale DLT
+  attempts, reindex/reconciliation decisions, admin authorization and job
+  completion from the indexing event. Remaining failure-injection gaps are
+  recorded in `PROJECT_STATUS.md`.
 
 **Tradeoffs**
 
 - Kubernetes leases are not used for application jobs; durable database leases are portable across Compose and Kubernetes.
+- OpenSearch and Kafka cannot participate in the PostgreSQL transaction. A
+  successful index write followed by completion-publish timeout is replayed
+  with external document versioning and deterministic completion IDs.
 
 ## Phase 7 — Optional RAG
 
