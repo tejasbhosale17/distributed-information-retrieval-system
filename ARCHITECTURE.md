@@ -118,23 +118,36 @@ Responsibilities:
 - HTML cleaning and metadata extraction.
 - Normalization, language identification and chunking.
 - Exact SHA-256 deduplication and near-duplicate detection.
-- Local sentence-transformer embeddings (planned; not in the current worker scope).
+- Calls the local embedding service for batched chunk vectors before writing
+  the processed artifact.
 - Kafka retry/DLT handling, idempotency and safe offset management.
-- Query embedding endpoint if not kept in the search service.
 
 Not owned: canonical source-file storage or PostgreSQL job state transitions in another service's table without an explicit platform API.
 
 The Java indexer is a separate deployable because the requested phase moves
 OpenSearch ownership out of Python. The worker publishes processed artifact
-references and deterministic chunk IDs; embeddings remain future work.
+references, deterministic chunk IDs and the artifact's embedding identity.
 
-### 3.4 Java `indexing-service` (MVP)
+### 3.4 Python `embedding-service` (MVP)
+
+A local CPU-only HTTP service shared by document processing and query clients.
+It pins an openly available multilingual sentence-transformer model revision,
+normalizes vectors, bounds request batches, validates the configured dimension,
+and exposes liveness/readiness and model identity. It has no mandatory paid API
+dependency. Document processing sends chunk batches; the search API can request
+query vectors from the same model. Search API semantic/hybrid integration is a
+separate implementation phase.
+
+### 3.5 Java `indexing-service` (MVP)
 
 Consumes processed document events and writes version-guarded root documents
-with nested chunks to OpenSearch. See ADR 0005 for atomic replacement and
-tombstone semantics. The service does not own raw ingestion metadata.
+with nested chunks and model-tagged vectors to a fresh `atomic-document-v2`
+OpenSearch generation. It validates the event/artifact model identity and
+configured vector dimension. See ADR 0005 for atomic replacement and tombstone
+semantics and ADR 0006 for the embedding/migration contract. The service does
+not own raw ingestion metadata or repoint existing aliases automatically.
 
-### 3.5 Python `rag-api` (advanced)
+### 3.6 Python `rag-api` (advanced)
 
 Optional FastAPI service. It may call `search-api` but must not bypass search security or write search state. It retrieves evidence, validates citations, applies context limits and calls an interchangeable provider abstraction.
 

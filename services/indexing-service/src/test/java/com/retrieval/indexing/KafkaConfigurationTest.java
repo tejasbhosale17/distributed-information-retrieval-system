@@ -22,7 +22,7 @@ class KafkaConfigurationTest {
         MessageListenerContainer container = mock(MessageListenerContainer.class);
         var properties = new IndexerProperties("topic", "dlt", 0, 1, "http://localhost:9200",
                 "", "", "idx", "read", "write", "http://localhost:9000", "us-east-1",
-                "docs", "a", "b", 10000, 5, 100);
+                "docs", "a", "b", 10000, 5, 100, 384);
         var handler = new KafkaConfiguration().indexingErrorHandler(template, properties);
         var record = new ConsumerRecord<>("topic", 0, 0, "key", "value");
         when(template.send(any(ProducerRecord.class))).thenReturn(

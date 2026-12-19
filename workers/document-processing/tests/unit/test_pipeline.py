@@ -8,12 +8,11 @@ from botocore.exceptions import ClientError
 from document_worker.errors import WorkerError
 from document_worker.events import IngestionEvent
 from document_worker.init_bucket import ensure_bucket
-from document_worker.pipeline import handle_record
 from document_worker.processing import compute_simhash, tokenize
 from document_worker.storage import S3DocumentStorage
 from document_worker.store import InMemoryStore
 
-from conftest import build_ingestion_record
+from conftest import build_ingestion_record, handle_record
 
 
 class FakeProducer:
@@ -114,8 +113,9 @@ async def test_success_emits_contract_event_and_commits_after_receipt(
     assert output["documentId"] == str(record.document_id)
     assert output["documentVersion"] == 4
     assert output["payload"]["chunkCount"] > 0
-    assert "embeddingModel" not in output["payload"]
-    assert "embeddingDimension" not in output["payload"]
+    assert output["payload"]["embeddingModel"] == "test/multilingual-model"
+    assert output["payload"]["embeddingModelRevision"] == "a" * 40
+    assert output["payload"]["embeddingDimension"] == 384
     assert output["payload"]["exactDuplicate"] is False
     assert (worker_settings.consumer_group, IngestionEvent.from_bytes(record.value).event_id) in store.receipts
     assert len(consumer.commits) == 1
@@ -353,6 +353,10 @@ async def test_artifact_contains_stable_ordered_chunks_and_original_metadata(wor
     ]
     assert [chunk["chunkIndex"] for chunk in artifact["chunks"]] == [0, 1]
     assert [chunk["chunkId"] for chunk in artifact["chunks"]] == payload["chunkIds"]
+    assert artifact["embeddingModel"] == payload["embeddingModel"]
+    assert artifact["embeddingModelRevision"] == payload["embeddingModelRevision"]
+    assert artifact["embeddingDimension"] == payload["embeddingDimension"]
+    assert all(len(chunk["embedding"]) == 384 for chunk in artifact["chunks"])
     assert payload["chunkIds"] == [
         str(uuid.uuid5(record.document_id, "7:0")),
         str(uuid.uuid5(record.document_id, "7:1")),

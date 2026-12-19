@@ -1,5 +1,5 @@
 {
-  "index_patterns": ["documents-v*"],
+  "index_patterns": ["documents-indexer-v*"],
   "priority": 100,
   "template": {
     "settings": {
@@ -20,47 +20,59 @@
     },
     "mappings": {
       "dynamic": "strict",
+      "_meta": {
+        "indexer_schema": "atomic-document-v2",
+        "embedding_dimension": 384
+      },
       "properties": {
         "documentId": { "type": "keyword" },
-        "documentVersion": { "type": "integer" },
-        "chunkId": { "type": "keyword" },
-        "chunkIndex": { "type": "integer" },
+        "documentVersion": { "type": "long" },
         "title": {
           "type": "text",
           "analyzer": "standard_multilingual",
-          "fields": {
-            "keyword": { "type": "keyword", "ignore_above": 512 }
-          }
+          "similarity": "BM25"
         },
+        "source": { "type": "keyword" },
+        "sourceUri": { "type": "keyword", "ignore_above": 4096 },
+        "mimeType": { "type": "keyword" },
+        "metadata": { "type": "object", "enabled": false },
+        "language": { "type": "keyword" },
+        "contentHash": { "type": "keyword" },
+        "deleted": { "type": "boolean" },
+        "embeddingModel": { "type": "keyword" },
+        "embeddingModelRevision": { "type": "keyword" },
+        "embeddingDimension": { "type": "integer" },
         "content": {
           "type": "text",
           "analyzer": "standard_multilingual",
-          "term_vector": "with_positions_offsets"
+          "similarity": "BM25"
         },
-        "source": { "type": "keyword" },
-        "sourceUri": { "type": "keyword", "ignore_above": 2048 },
-        "language": { "type": "keyword" },
-        "mimeType": { "type": "keyword" },
-        "publishedAt": { "type": "date", "ignore_malformed": true },
-        "createdAt": { "type": "date" },
-        "metadata": { "type": "flat_object" },
-        "embedding": {
-          "type": "knn_vector",
-          "dimension": 384,
-          "method": {
-            "name": "hnsw",
-            "space_type": "cosinesimil",
-            "engine": "lucene",
-            "parameters": {
-              "ef_construction": 128,
-              "m": 16
+        "chunks": {
+          "type": "nested",
+          "dynamic": "strict",
+          "properties": {
+            "chunkId": { "type": "keyword" },
+            "chunkIndex": { "type": "integer" },
+            "content": {
+              "type": "text",
+              "analyzer": "standard_multilingual",
+              "similarity": "BM25"
+            },
+            "embedding": {
+              "type": "knn_vector",
+              "dimension": 384,
+              "method": {
+                "name": "hnsw",
+                "space_type": "cosinesimil",
+                "engine": "lucene",
+                "parameters": {
+                  "ef_construction": 128,
+                  "m": 16
+                }
+              }
             }
           }
-        },
-        "embeddingModel": { "type": "keyword" },
-        "embeddingDimension": { "type": "integer" },
-        "contentHash": { "type": "keyword" },
-        "deleted": { "type": "boolean" }
+        }
       }
     }
   }

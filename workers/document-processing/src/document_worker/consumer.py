@@ -8,6 +8,7 @@ from botocore.config import Config
 
 from .pipeline import handle_record
 from .settings import Settings
+from .embeddings import EmbeddingClient
 from .storage import S3DocumentStorage
 from .store import PostgresStore
 
@@ -15,6 +16,12 @@ log = logging.getLogger(__name__)
 
 
 async def run_worker(settings: Settings) -> None:
+    embedding_client = EmbeddingClient(
+        base_url=settings.embedding_service_url,
+        timeout_seconds=settings.embedding_request_timeout_seconds,
+        batch_size=settings.embedding_batch_size,
+        expected_dimension=settings.embedding_dimension,
+    )
     consumer = AIOKafkaConsumer(
         settings.input_topic,
         bootstrap_servers=settings.kafka_bootstrap_servers,
@@ -78,6 +85,7 @@ async def run_worker(settings: Settings) -> None:
                         consumer=consumer,
                         storage=storage,
                         store=store,
+                        embedding_client=embedding_client,
                         settings=settings,
                     )
                     if stopping.is_set():
@@ -94,7 +102,10 @@ async def run_worker(settings: Settings) -> None:
                 if producer_started:
                     await producer.stop()
             finally:
-                s3.close()
+                try:
+                    s3.close()
+                finally:
+                    embedding_client.close()
 
 
 def configure_logging() -> None:

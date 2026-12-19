@@ -12,10 +12,16 @@ or reindex into a fresh physical index generation. Conflicting same-version
 events are treated as no-ops; upstream must prevent such conflicts for the
 intended state to be guaranteed.
 
-The service creates `documents-indexer-v1` and the `documents-read` (filtered)
-and `documents-write` aliases only when absent. Existing aliases pointing
+The service creates `documents-indexer-v2` and the `documents-read` (filtered)
+and `documents-write` aliases only when absent. The strict v2 mapping includes
+one 384-dimensional cosine `knn_vector` per nested chunk and records model ID,
+pinned revision and dimension at the root. The configured
+`EMBEDDING_DIMENSION` must match the embedding service and physical index
+generation. The indexer validates artifact/event identity, vector dimensions,
+finite values and normalization before writing. Existing aliases pointing
 elsewhere or with incompatible settings cause startup failure; migration and
-reindexing are operator-controlled. Processed records are acknowledged after a
+reindexing are operator-controlled. See ADR 0006 for the embedding contract
+and controlled v1-to-v2 migration requirements. Processed records are acknowledged after a
 successful bulk item or stale-version conflict. Failures are retried, then sent
 to `document.index.dlq.v1`; an unsuccessful DLT publish prevents acknowledgement.
 Retain and monitor the DLT and provide a replay procedure before production use.

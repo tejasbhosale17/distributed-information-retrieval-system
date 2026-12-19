@@ -92,6 +92,9 @@ class IngestionEvent:
         processing_duration_ms: int,
         operation: str,
         artifact_key: str | None = None,
+        embedding_model: str | None = None,
+        embedding_model_revision: str | None = None,
+        embedding_dimension: int | None = None,
     ) -> dict[str, Any]:
         output_id = uuid.uuid5(self.event_id, "DocumentProcessingCompleted")
         payload = {
@@ -105,6 +108,16 @@ class IngestionEvent:
         }
         if artifact_key is not None:
             payload["artifactKey"] = artifact_key
+        if operation == "UPSERT":
+            if (
+                not embedding_model
+                or not embedding_model_revision
+                or embedding_dimension is None
+            ):
+                raise ValueError("UPSERT completion requires embedding model metadata")
+            payload["embeddingModel"] = embedding_model
+            payload["embeddingModelRevision"] = embedding_model_revision
+            payload["embeddingDimension"] = embedding_dimension
         return {
             "schemaVersion": "1.0",
             "eventId": str(output_id),

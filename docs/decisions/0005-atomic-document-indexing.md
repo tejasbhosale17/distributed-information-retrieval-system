@@ -9,8 +9,9 @@ version check followed by a bulk update and delete-by-query cannot atomically
 replace a document's chunk set. A crash or competing older event could leave
 obsolete chunks searchable or resurrect an already deleted document.
 
-The current Python worker emits chunk identifiers but does not publish chunk
-text. The indexer needs a durable processing output, not merely identifiers.
+The Python worker publishes chunk text through a durable processing artifact,
+not merely identifiers. The later embedding extension adds per-chunk vectors
+to this artifact without changing the atomic root-document replacement rule.
 
 ## Decision
 

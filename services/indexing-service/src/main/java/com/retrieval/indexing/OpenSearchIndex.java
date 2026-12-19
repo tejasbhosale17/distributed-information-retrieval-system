@@ -51,7 +51,8 @@ class OpenSearchIndex {
             if (create.statusCode() / 100 != 2) throw failure("create index", create);
         } else if (found.statusCode() / 100 == 2) {
             JsonNode meta = mapper.readTree(found.body()).path(p.index()).path("mappings").path("_meta");
-            if (!"atomic-document-v1".equals(meta.path("indexer_schema").asText()))
+            if (!"atomic-document-v2".equals(meta.path("indexer_schema").asText())
+                    || meta.path("embedding_dimension").asInt(-1) != p.embeddingDimension())
                 throw new IllegalStateException("Existing physical index has incompatible mapping");
         } else throw failure("inspect index", found);
         checkAlias(p.readAlias(), true);
@@ -161,21 +162,24 @@ class OpenSearchIndex {
         return new IllegalStateException("OpenSearch " + action + " failed: HTTP " + response.statusCode() + " " + response.body());
     }
 
-    private static String mapping() {
+    private String mapping() {
         return """
-                {"settings":{"analysis":{"analyzer":{"standard_multilingual":{"type":"standard"}}}},
-                 "mappings":{"dynamic":"strict","_meta":{"indexer_schema":"atomic-document-v1"},"properties":{
+                {"settings":{"index":{"knn":true},"analysis":{"analyzer":{"standard_multilingual":{"type":"standard"}}}},
+                 "mappings":{"dynamic":"strict","_meta":{"indexer_schema":"atomic-document-v2","embedding_dimension":%d},"properties":{
                   "documentId":{"type":"keyword"},"documentVersion":{"type":"long"},
                   "title":{"type":"text","analyzer":"standard_multilingual","similarity":"BM25"},
                   "source":{"type":"keyword"},"sourceUri":{"type":"keyword","ignore_above":4096},
                   "mimeType":{"type":"keyword"},"metadata":{"type":"object","enabled":false},
                   "language":{"type":"keyword"},"contentHash":{"type":"keyword"},"deleted":{"type":"boolean"},
+                  "embeddingModel":{"type":"keyword"},"embeddingModelRevision":{"type":"keyword"},
+                  "embeddingDimension":{"type":"integer"},
                   "content":{"type":"text","analyzer":"standard_multilingual","similarity":"BM25"},
                   "chunks":{"type":"nested","dynamic":"strict","properties":{
                     "chunkId":{"type":"keyword"},"chunkIndex":{"type":"integer"},
-                    "content":{"type":"text","analyzer":"standard_multilingual","similarity":"BM25"}
+                    "content":{"type":"text","analyzer":"standard_multilingual","similarity":"BM25"},
+                    "embedding":{"type":"knn_vector","dimension":%d,"method":{"name":"hnsw","space_type":"cosinesimil","engine":"lucene","parameters":{"ef_construction":128,"m":16}}}
                   }}
                  }}}
-                """;
+                """.formatted(p.embeddingDimension(), p.embeddingDimension());
     }
 }

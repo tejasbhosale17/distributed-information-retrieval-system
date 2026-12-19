@@ -30,8 +30,8 @@ class OpenSearchIndexTest {
         });
         server.start();
         var p = new IndexerProperties("topic", "dlt", 1, 3, "http://127.0.0.1:" + server.getAddress().getPort(),
-                "", "", "documents-indexer-v1", "documents-read", "documents-write",
-                "http://localhost:9000", "us-east-1", "docs", "a", "b", 10000, 5, 100);
+                "", "", "documents-indexer-v2", "documents-read", "documents-write",
+                "http://localhost:9000", "us-east-1", "docs", "a", "b", 10000, 5, 100, 384);
         index = new OpenSearchIndex(mapper, p);
     }
 
@@ -92,11 +92,11 @@ class OpenSearchIndexTest {
     void rejectsInsecureRemoteEndpointAndMissingCredentials() {
         var insecure = new IndexerProperties("topic", "dlt", 1, 3, "http://search.example:9200",
                 "user", "password", "index", "read", "write", "http://localhost:9000",
-                "us-east-1", "docs", "a", "b", 10000, 5, 100);
+                "us-east-1", "docs", "a", "b", 10000, 5, 100, 384);
         assertThatThrownBy(() -> new OpenSearchIndex(mapper, insecure).provision()).hasMessageContaining("HTTPS");
         var anonymous = new IndexerProperties("topic", "dlt", 1, 3, "https://search.example:9200",
                 "", "", "index", "read", "write", "http://localhost:9000",
-                "us-east-1", "docs", "a", "b", 10000, 5, 100);
+                "us-east-1", "docs", "a", "b", 10000, 5, 100, 384);
         assertThatThrownBy(() -> new OpenSearchIndex(mapper, anonymous).provision()).hasMessageContaining("credentials");
     }
 }

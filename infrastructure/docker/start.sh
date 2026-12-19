@@ -11,10 +11,10 @@ fi
 
 if [ "${1:-}" = "benchmark" ]; then
   docker compose --env-file .env -f compose.yaml -f compose.benchmark.yaml \
-    --profile benchmark up -d --build --wait --wait-timeout 180
+    --profile benchmark up -d --build --wait --wait-timeout 900
 elif [ "$#" -eq 0 ] || [ "${1:-}" = "dev" ]; then
   docker compose --env-file .env -f compose.yaml --profile dev \
-    up -d --build --wait --wait-timeout 180
+    up -d --build --wait --wait-timeout 900
 else
   echo "Usage: $0 [dev|benchmark]" >&2
   exit 2

@@ -29,6 +29,10 @@ class Settings:
     chunk_tokens: int
     chunk_overlap_tokens: int
     simhash_distance: int
+    embedding_service_url: str
+    embedding_request_timeout_seconds: int
+    embedding_batch_size: int
+    embedding_dimension: int
 
     @property
     def database_conninfo(self) -> str:
@@ -75,6 +79,14 @@ class Settings:
             chunk_tokens=_integer("WORKER_CHUNK_TOKENS", 512),
             chunk_overlap_tokens=_integer("WORKER_CHUNK_OVERLAP_TOKENS", 50),
             simhash_distance=_integer("WORKER_SIMHASH_DISTANCE", 5),
+            embedding_service_url=os.getenv(
+                "EMBEDDING_SERVICE_URL", "http://embedding-service:8081"
+            ),
+            embedding_request_timeout_seconds=_integer(
+                "EMBEDDING_REQUEST_TIMEOUT_SECONDS", 60
+            ),
+            embedding_batch_size=_integer("WORKER_EMBEDDING_BATCH_SIZE", 32),
+            embedding_dimension=_integer("EMBEDDING_DIMENSION", 384),
         )
         if not 1 <= settings.max_attempts <= 10:
             raise ValueError("WORKER_MAX_ATTEMPTS must be between 1 and 10")
@@ -89,6 +101,12 @@ class Settings:
             raise ValueError("Chunk overlap must be non-negative and smaller than chunk size")
         if not 0 <= settings.simhash_distance <= 64:
             raise ValueError("WORKER_SIMHASH_DISTANCE must be between 0 and 64")
+        if (
+            settings.embedding_request_timeout_seconds < 1
+            or settings.embedding_batch_size < 1
+            or settings.embedding_dimension < 1
+        ):
+            raise ValueError("Embedding timeout, batch size and dimension must be positive")
         return settings
 
 

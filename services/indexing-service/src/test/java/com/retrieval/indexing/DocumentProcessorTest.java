@@ -22,8 +22,8 @@ class DocumentProcessorTest {
     private final OpenSearchIndex index = mock(OpenSearchIndex.class);
     private final Acknowledgment acknowledgment = mock(Acknowledgment.class);
     private final IndexerProperties p = new IndexerProperties("topic", "dlt", 1, 3,
-            "http://localhost:9200", "", "", "documents-indexer-v1", "documents-read",
-            "documents-write", "http://localhost:9000", "us-east-1", "docs", "a", "b", 10000, 5, 100);
+            "http://localhost:9200", "", "", "documents-indexer-v2", "documents-read",
+            "documents-write", "http://localhost:9000", "us-east-1", "docs", "a", "b", 10000, 5, 100, 384);
     private final DocumentProcessor processor = new DocumentProcessor(mapper, store, index, p);
     private ObjectNode event;
     private ObjectNode artifact;
@@ -36,8 +36,9 @@ class DocumentProcessorTest {
         event = (ObjectNode) mapper.readTree("""
                 {"schemaVersion":"1.0","eventType":"DocumentProcessingCompleted",
                  "documentId":"%s","documentVersion":2,"contentHash":"%s",
-                 "payload":{"operation":"UPSERT","artifactKey":"%s","chunkCount":2,"chunkIds":["a","b"]}}
-                """.formatted(ID, HASH, KEY));
+                "payload":{"operation":"UPSERT","artifactKey":"%s","chunkCount":2,"chunkIds":["a","b"],
+                  "embeddingModel":"test/model","embeddingModelRevision":"%s","embeddingDimension":384}}
+                """.formatted(ID, HASH, KEY, "a".repeat(40)));
         artifact = (ObjectNode) mapper.readTree("""
                 {"documentId":"%s","documentVersion":2,"contentHash":"%s",
                  "title":"Title","source":"upload","sourceUri":null,"mimeType":"text/plain",
@@ -45,6 +46,12 @@ class DocumentProcessorTest {
                  "chunks":[{"chunkId":"a","chunkIndex":0,"content":"first"},
                            {"chunkId":"b","chunkIndex":1,"content":"second"}]}
                 """.formatted(ID, HASH));
+        artifact.put("embeddingModel", "test/model");
+        artifact.put("embeddingModelRevision", "a".repeat(40));
+        artifact.put("embeddingDimension", 384);
+        for (var chunk : artifact.path("chunks")) {
+            unitVector((ObjectNode) chunk);
+        }
         when(store.get(KEY)).thenAnswer(invocation -> mapper.writeValueAsBytes(artifact));
     }
 
@@ -58,6 +65,9 @@ class DocumentProcessorTest {
         ObjectNode doc = documents.getValue().get(0).body();
         assertThat(doc.path("content").asText()).isEqualTo("first\nsecond");
         assertThat(doc.path("chunks")).hasSize(2);
+        assertThat(doc.path("chunks").get(0).path("embedding")).hasSize(384);
+        assertThat(doc.path("embeddingModelRevision").asText()).isEqualTo("a".repeat(40));
+        assertThat(doc.path("embeddingDimension").asInt()).isEqualTo(384);
         assertThat(doc.path("deleted").asBoolean()).isFalse();
         verify(acknowledgment, times(2)).acknowledge();
     }
@@ -83,6 +93,9 @@ class DocumentProcessorTest {
         assertThatThrownBy(() -> consume(event.toString(), ID)).hasRootCauseInstanceOf(IllegalArgumentException.class);
         artifact.put("documentVersion", 2);
         ((ObjectNode) artifact.path("chunks").get(1)).put("chunkId", "a");
+        assertThatThrownBy(() -> consume(event.toString(), ID)).hasRootCauseInstanceOf(IllegalArgumentException.class);
+        ((ObjectNode) artifact.path("chunks").get(1)).put("chunkId", "b");
+        ((ObjectNode) artifact.path("chunks").get(1)).putArray("embedding").add(1.0);
         assertThatThrownBy(() -> consume(event.toString(), ID)).hasRootCauseInstanceOf(IllegalArgumentException.class);
         verifyNoInteractions(index);
         verifyNoInteractions(acknowledgment);
@@ -134,5 +147,11 @@ class DocumentProcessorTest {
         verify(index).writeBatch(captured.capture());
         assertThat(captured.getValue()).hasSize(1);
         verifyNoInteractions(acknowledgment);
+    }
+
+    private static void unitVector(ObjectNode chunk) {
+        var vector = chunk.putArray("embedding");
+        vector.add(1.0);
+        for (int i = 1; i < 384; i++) vector.add(0.0);
     }
 }

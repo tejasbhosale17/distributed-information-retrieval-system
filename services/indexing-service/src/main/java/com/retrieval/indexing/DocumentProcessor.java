@@ -18,6 +18,7 @@ import org.springframework.stereotype.Component;
 @Component
 class DocumentProcessor {
     private static final Pattern SHA = Pattern.compile("[0-9a-f]{64}");
+    private static final Pattern MODEL_REVISION = Pattern.compile("[0-9a-f]{40}");
     private final ObjectMapper mapper;
     private final ArtifactStore artifacts;
     private final OpenSearchIndex index;
@@ -83,26 +84,42 @@ class DocumentProcessor {
             document.put("deleted", true);
             document.set("chunks", mapper.createArrayNode());
         } else if ("UPSERT".equals(operation)) {
+            String embeddingModel = text(payload, "embeddingModel");
+            String embeddingModelRevision = text(payload, "embeddingModelRevision");
+            int embeddingDimension = positiveInt(payload, "embeddingDimension");
+            if (!MODEL_REVISION.matcher(embeddingModelRevision).matches()
+                    || embeddingDimension != properties.embeddingDimension()) {
+                throw new IllegalArgumentException("Invalid embedding model identity or dimension");
+            }
             String artifactKey = text(payload, "artifactKey");
             String prefix = "processed/" + id + "/" + version + "/";
             if (!artifactKey.startsWith(prefix)
                     || !artifactKey.substring(prefix.length()).matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\.json")) {
                 throw new IllegalArgumentException("Invalid processed artifact key");
             }
-            document = prepareArtifact(mapper.readTree(artifacts.get(artifactKey)), id, version, hash, payload);
+            document = prepareArtifact(
+                    mapper.readTree(artifacts.get(artifactKey)),
+                    id, version, hash, payload, embeddingModel, embeddingModelRevision, embeddingDimension);
         } else {
             throw new IllegalArgumentException("Unsupported operation");
         }
         return new OpenSearchIndex.Document(id, version, document);
     }
 
-    ObjectNode prepareArtifact(JsonNode artifact, String id, long version, String hash, JsonNode payload) {
+    ObjectNode prepareArtifact(
+            JsonNode artifact, String id, long version, String hash, JsonNode payload,
+            String embeddingModel, String embeddingModelRevision, int embeddingDimension) {
         if (artifact == null || !artifact.isObject() || !id.equals(text(artifact, "documentId"))
                 || !hash.equals(text(artifact, "contentHash"))
                 || !artifact.path("documentVersion").isIntegralNumber()
                 || !artifact.path("documentVersion").canConvertToLong()
                 || artifact.path("documentVersion").longValue() != version) {
             throw new IllegalArgumentException("Artifact does not match event");
+        }
+        if (!embeddingModel.equals(text(artifact, "embeddingModel"))
+                || !embeddingModelRevision.equals(text(artifact, "embeddingModelRevision"))
+                || positiveInt(artifact, "embeddingDimension") != embeddingDimension) {
+            throw new IllegalArgumentException("Artifact embedding identity does not match event");
         }
         for (String field : new String[] {"title", "source", "mimeType", "language"}) text(artifact, field);
         JsonNode sourceUri = artifact.get("sourceUri");
@@ -130,12 +147,24 @@ class DocumentProcessor {
             }
             if ((long) content.length() + chunkText.length() + (i == 0 ? 0 : 1) > properties.maxContentChars())
                 throw new IllegalArgumentException("Content exceeds size limit");
+            JsonNode vector = chunk.get("embedding");
+            if (vector == null || !vector.isArray() || vector.size() != embeddingDimension)
+                throw new IllegalArgumentException("Invalid chunk embedding dimension");
+            double normSquared = 0.0;
+            for (JsonNode value : vector) {
+                if (!value.isNumber() || !Double.isFinite(value.doubleValue()))
+                    throw new IllegalArgumentException("Invalid chunk embedding value");
+                normSquared += value.doubleValue() * value.doubleValue();
+            }
+            if (!Double.isFinite(normSquared) || Math.abs(Math.sqrt(normSquared) - 1.0) > 1e-3)
+                throw new IllegalArgumentException("Chunk embedding is not normalized");
             if (i != 0) content.append('\n');
             content.append(chunkText);
             ObjectNode cleanedChunk = cleaned.addObject();
             cleanedChunk.put("chunkId", chunkId);
             cleanedChunk.put("chunkIndex", i);
             cleanedChunk.put("content", chunkText);
+            cleanedChunk.set("embedding", vector.deepCopy());
         }
         ObjectNode document = mapper.createObjectNode();
         for (String field : new String[] {"documentId", "documentVersion", "contentHash", "title", "source",
@@ -143,7 +172,19 @@ class DocumentProcessor {
         document.put("deleted", false);
         document.put("content", content.toString());
         document.set("chunks", cleaned);
+        document.put("embeddingModel", embeddingModel);
+        document.put("embeddingModelRevision", embeddingModelRevision);
+        document.put("embeddingDimension", embeddingDimension);
         return document;
+    }
+
+    private static int positiveInt(JsonNode node, String key) {
+        JsonNode value = node == null ? null : node.get(key);
+        if (value == null || !value.isIntegralNumber() || !value.canConvertToInt()
+                || value.intValue() < 1) {
+            throw new IllegalArgumentException("Missing or invalid " + key);
+        }
+        return value.intValue();
     }
 
     private static String text(JsonNode node, String key) {

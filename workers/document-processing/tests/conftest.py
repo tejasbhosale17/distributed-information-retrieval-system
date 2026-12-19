@@ -6,6 +6,23 @@ import uuid
 import pytest
 
 from document_worker.settings import Settings
+from document_worker.embeddings import EmbeddingResult
+from document_worker.pipeline import handle_record as _handle_record
+
+
+class FakeEmbeddingClient:
+    def embed_documents(self, texts: list[str]) -> EmbeddingResult:
+        return EmbeddingResult(
+            model="test/multilingual-model",
+            revision="a" * 40,
+            dimension=384,
+            vectors=[[1.0] + [0.0] * 383 for _ in texts],
+        )
+
+
+async def handle_record(*args, **kwargs):
+    kwargs.setdefault("embedding_client", FakeEmbeddingClient())
+    return await _handle_record(*args, **kwargs)
 
 
 @pytest.fixture
@@ -34,6 +51,10 @@ def worker_settings() -> Settings:
         chunk_tokens=5,
         chunk_overlap_tokens=1,
         simhash_distance=3,
+        embedding_service_url="http://embedding-service:8081",
+        embedding_request_timeout_seconds=60,
+        embedding_batch_size=32,
+        embedding_dimension=384,
     )
 
 

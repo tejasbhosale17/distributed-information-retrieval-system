@@ -24,6 +24,7 @@ async def handle_record(
     consumer: Any,
     storage: Any,
     store: Any,
+    embedding_client: Any,
     settings: Settings,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
 ) -> None:
@@ -192,6 +193,15 @@ async def handle_record(
                 chunk_overlap_tokens=settings.chunk_overlap_tokens,
                 max_processed_bytes=settings.max_document_bytes,
             )
+            embeddings = await asyncio.to_thread(
+                embedding_client.embed_documents, processed.chunk_contents
+            )
+            if embeddings.dimension != settings.embedding_dimension:
+                raise WorkerError(
+                    "EMBEDDING",
+                    "MODEL_DIMENSION_MISMATCH",
+                    "Embedding output dimension does not match the configured index dimension",
+                )
             artifact_key = (
                 f"processed/{event.document_id}/{event.document_version}/{event.event_id}.json"
             )
@@ -205,10 +215,23 @@ async def handle_record(
                 "mimeType": processing_event.mime_type,
                 "metadata": payload["metadata"],
                 "language": processed.language,
+                "embeddingModel": embeddings.model,
+                "embeddingModelRevision": embeddings.revision,
+                "embeddingDimension": embeddings.dimension,
                 "chunks": [
-                    {"chunkId": chunk_id, "chunkIndex": index, "content": content}
-                    for index, (chunk_id, content) in enumerate(
-                        zip(processed.chunk_ids, processed.chunk_contents)
+                    {
+                        "chunkId": chunk_id,
+                        "chunkIndex": index,
+                        "content": content,
+                        "embedding": vector,
+                    }
+                    for index, (chunk_id, content, vector) in enumerate(
+                        zip(
+                            processed.chunk_ids,
+                            processed.chunk_contents,
+                            embeddings.vectors,
+                            strict=True,
+                        )
                     )
                 ],
             }
@@ -237,6 +260,9 @@ async def handle_record(
                 processing_duration_ms=duration_ms,
                 operation="UPSERT",
                 artifact_key=artifact_key,
+                embedding_model=embeddings.model,
+                embedding_model_revision=embeddings.revision,
+                embedding_dimension=embeddings.dimension,
             )
             await producer.send_and_wait(
                 settings.output_topic,
@@ -263,6 +289,8 @@ async def handle_record(
                     "exact_duplicate": exact_duplicate,
                     "near_duplicate_of": near_duplicate_of,
                     "processing_duration_ms": duration_ms,
+                    "embedding_model": embeddings.model,
+                    "embedding_dimension": embeddings.dimension,
                 },
             )
             return

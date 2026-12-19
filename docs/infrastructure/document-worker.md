@@ -14,9 +14,11 @@ HTML script/style content; normalizes Unicode and whitespace; tokenizes text;
 identifies language with a deterministic `langdetect` seed; chunks into
 overlapping token windows; validates the downloaded bytes against the supplied
 SHA-256; and performs exact duplicate and 64-bit SimHash near-duplicate checks.
-It writes processed chunk content and document metadata to a bounded JSON
-artifact in the configured object-storage bucket. It does not generate vector
-embeddings or index OpenSearch records itself.
+For UPSERTs it requests batched, normalized CPU embeddings from the local
+embedding service, validates model ID/revision/dimension and stores the vectors
+beside chunk text in the processed S3 artifact. The Kafka completion event
+carries only the artifact key and embedding identity, not vectors or document
+text. The worker does not index OpenSearch records itself.
 
 ## Runtime and recovery behavior
 
@@ -35,6 +37,10 @@ embeddings or index OpenSearch records itself.
   for exact and near-duplicate checks across worker restarts and local replicas.
   Fingerprint/receipt writes use the Java-owned Flyway schema and are limited to
   worker processing state.
+- The worker requires `EMBEDDING_SERVICE_URL` and uses bounded batch requests
+  with `EMBEDDING_REQUEST_TIMEOUT_SECONDS`. Embedding service failures follow
+  the same bounded retry/DLT path as other processing failures. The configured
+  model dimension must match both the indexer and physical index generation.
 - Processing retries are bounded to five attempts by default. Delays use
   exponential backoff with jitter (up to 1, 5, 30 and 120 seconds for the
   applicable retries). A terminal event is copied to
@@ -61,30 +67,33 @@ future work.
 ## Indexing handoff
 
 The completed-event payload retains its original fields and adds `operation`
-and, for UPSERT, `artifactKey`. The artifact is stored before event publication
-at `processed/{documentId}/{version}/{ingestionEventId}.json`. It contains
+and, for UPSERT, `artifactKey` and embedding model ID/revision/dimension. The
+artifact is stored before event publication at
+`processed/{documentId}/{version}/{ingestionEventId}.json`. It contains
 document identity, version, raw content hash, metadata, detected language and
-the ordered chunks with IDs and text. Chunk text is formed by joining the
-normalized tokens with spaces. DELETE produces a completion event with no
-artifact and an empty chunk list. The Kafka key remains the document ID.
+the ordered chunks with IDs, text and normalized vectors. Chunk text is formed
+by joining the normalized tokens with spaces. DELETE produces a completion
+event with no artifact and an empty chunk list. The Kafka key remains the
+document ID.
 
 Artifact writes are idempotent on source event ID; retries after an ambiguous
 publish can produce the same completion event again. The worker's configured
 document byte limit also bounds the encoded artifact, so chunk overlap or JSON
 encoding can make an otherwise acceptable raw document exceed that limit.
 Such events are sent to the processing DLT after the applicable retry policy.
-Embedding fields remain out of scope. Existing historical completion events
-without artifact references require reprocessing before they can be indexed.
+Existing historical completion events without artifact references or model
+metadata require reprocessing before vector indexing.
 
 ## Local run
 
-The `dev` Compose profile now builds and starts the worker with the existing
-Kafka, PostgreSQL and MinIO containers:
+The `dev` Compose profile builds and starts the embedding service and worker
+with the existing Kafka, PostgreSQL and MinIO containers:
 
 ```powershell
 .\infrastructure\docker\start.ps1
 docker compose --env-file .env --profile dev ps
 docker compose --env-file .env --profile dev logs -f document-worker
+Invoke-RestMethod http://localhost:8081/v1/model
 ```
 
 The Java platform API must be started as described in
@@ -116,3 +125,7 @@ python -m pytest -m integration tests\integration
 ```
 
 Never put a real token in `.env.example`, source control, or test output.
+
+The local embedding model, endpoint limits, model identity, memory and
+measured CPU inference are documented in
+`services/embedding-service/README.md` and `PROJECT_STATUS.md`.

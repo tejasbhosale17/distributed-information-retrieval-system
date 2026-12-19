@@ -2,7 +2,7 @@
 set -eu
 
 url="${OPENSEARCH_URL:-http://opensearch:9200}"
-index="${OPENSEARCH_INITIAL_INDEX:-documents-v1-000001}"
+index="${OPENSEARCH_INITIAL_INDEX:-documents-indexer-v2}"
 
 curl --fail --silent --show-error \
   -X PUT "$url/_index_template/documents-template-v1" \

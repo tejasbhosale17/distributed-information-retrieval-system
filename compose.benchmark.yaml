@@ -66,3 +66,19 @@ services:
         limits:
           cpus: "0.5"
           memory: 256M
+
+  embedding-service:
+    profiles: [benchmark]
+    deploy:
+      resources:
+        limits:
+          cpus: "4.0"
+          memory: 3G
+
+  document-worker:
+    profiles: [benchmark]
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1G

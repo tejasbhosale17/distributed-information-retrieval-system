@@ -22,7 +22,7 @@ indexer:
   opensearch-url: ${OPENSEARCH_URL:http://localhost:9200}
   opensearch-username: ${OPENSEARCH_USERNAME:}
   opensearch-password: ${OPENSEARCH_PASSWORD:}
-  index: ${INDEXER_INDEX:documents-indexer-v1}
+  index: ${INDEXER_INDEX:documents-indexer-v2}
   read-alias: ${INDEXER_READ_ALIAS:documents-read}
   write-alias: ${INDEXER_WRITE_ALIAS:documents-write}
   s3-endpoint: ${S3_ENDPOINT:http://localhost:9000}
@@ -33,3 +33,4 @@ indexer:
   max-artifact-bytes: ${INDEXER_MAX_ARTIFACT_BYTES:26214400}
   max-chunks: ${INDEXER_MAX_CHUNKS:10000}
   max-content-chars: ${INDEXER_MAX_CONTENT_CHARS:26214400}
+  embedding-dimension: ${EMBEDDING_DIMENSION:384}

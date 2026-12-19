@@ -1,25 +1,26 @@
 # Project Status
 
-Last updated: 2026-12-19
+Last updated: 2026-12-20
 
 ## Current phase
 
-The Java ingestion service and local infrastructure foundation are implemented.
-The Python document-processing worker and Java indexing service are implemented.
-Phase 2 remains **in progress** because URL ingestion and distributed rate
-limiting are outstanding. Phase 3 remains **in progress**: ingestion job state
-is not updated by downstream consumers, and replay and reconciliation remain
-unimplemented.
+The Java ingestion service, local infrastructure foundation, document
+processing, local multilingual embedding service, and Java vector index mapping
+are implemented. Phase 2 remains **in progress** because URL ingestion and
+distributed rate limiting are outstanding. Phase 3 remains **in progress**:
+job status updates, controlled v1-to-v2 alias migration, replay and
+reconciliation remain unimplemented. Query vectors are available, but semantic
+and hybrid search APIs are not implemented.
 
 ## Phase status
 
 | Phase | Status | Notes |
 |---|---|---|
-| 1. Architecture and foundation | Complete | Dev stack health and OpenSearch initialization previously verified |
+| 1. Architecture and foundation | Complete | Compose dev and benchmark profiles validate |
 | 2. Document ingestion | In progress | Requested ingestion scope implemented and tested; planned URL ingestion and distributed rate limiting remain unimplemented |
-| 3. Processing and indexing | In progress | Processing and version-safe indexing implemented; downstream job state and reconciliation remain outstanding |
+| 3. Processing and indexing | In progress | Local embeddings and vector-aware v2 indexing implemented; migration, downstream job state and reconciliation remain outstanding |
 | 4. Keyword retrieval | In progress | Keyword API and educational algorithms implemented and verified; date-range and arbitrary JSON metadata filters are not supported by the current index mapping |
-| 5. Semantic and hybrid retrieval | Not started | No embeddings or hybrid search |
+| 5. Semantic and hybrid retrieval | In progress | Document/query embeddings and vector mapping available; semantic/hybrid search endpoints and quality evaluation remain outstanding |
 | 6. Control plane and reliability | Not started | No replay, reconciliation or control API |
 | 7. Optional RAG | Not started | Optional extension |
 | 8. Observability and deployment | Not started | No application dashboards or Kubernetes deployment |
@@ -52,13 +53,21 @@ unimplemented.
   contracts. Retries are bounded; poison messages go to the processing DLT.
   Offsets are committed only after output publication and receipt persistence;
   delivery is at least once.
+- UPSERT chunks use the CPU embedding service with pinned model
+  `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2`, revision
+  `e8f8c211226b894fcb81acc59f3b34ba3efd5f42`, and normalized 384-D vectors.
+  Query embedding is available through the same HTTP service. There is no
+  paid inference dependency.
+- The completion event contains model ID, immutable revision and dimension;
+  the referenced S3 artifact contains each chunk vector. The Kafka event does
+  not carry chunk text or vectors.
 - Flyway V2 adds durable worker receipts and fingerprints. The Java service
   must start and apply migrations before the worker can persist processing
   state.
-- The worker persists bounded processed artifacts containing document metadata
-  and chunk text in S3, and publishes their keys in completion events. Deletes
-  produce completion events without artifacts. It does not create embeddings
-  or update Java ingestion job statuses.
+- The worker persists bounded processed artifacts containing document metadata,
+  chunk text and embeddings in S3, and publishes their keys in completion
+  events. Deletes produce completion events without artifacts. It does not
+  update Java ingestion job statuses.
 
 ## Implemented indexing
 
@@ -73,6 +82,11 @@ unimplemented.
 - Existing incompatible aliases are not automatically repointed. See
   `services/indexing-service/README.md` and ADR 0005 for configuration,
   migration constraints, duplicate-event assumptions and recovery.
+- The Java indexer mapping is now `atomic-document-v2`, with a configurable
+  dimension on each nested `chunks.embedding` vector and root model identity.
+  The existing named OpenSearch volume still has aliases on the old
+  `documents-v1-000001` index; fresh generation creation does not change those
+  aliases. An explicit reprocess/validate/atomic-switch migration is required.
 
 ## Implemented keyword search and educational IR
 
@@ -97,67 +111,51 @@ unimplemented.
 
 ## Validation results
 
-- Root Java reactor `.\mvnw.cmd -B -ntp package` passed: educational IR **9**,
-  platform API **18**, indexing service **18 passed / 4 skipped**, and search
-  service **11**; 56 passed, 0 failed, 4 skipped across 60 reported tests.
-  Search integration and controlled-comparison tests ran against OpenSearch
-  2.19.1. The Testcontainers Docker compatibility override was
-  `JAVA_TOOL_OPTIONS=-Dapi.version=1.44`; MinIO used the cached image digest
-  recorded below.
-- The opt-in end-to-end profile `.\mvnw.cmd -Pindexing-e2e -pl
-  tests/indexing-e2e -am -Dtest=IndexingPipelineTest
-  -Dsurefire.failIfNoSpecifiedTests=false clean package` passed: **1 test, 0 failures,
-  0 skipped**. It uploaded a document through the authenticated platform API,
-  processed and indexed it through Kafka and the real Python worker, then
-  searched through the Java search API. It covered phrase-independent keyword
-  search, source filtering, highlighting, explanations, update, stale replay
-  and deletion.
-- Current Java reactor `.\mvnw.cmd -B -ntp package` passed: platform API
-  **18 passed**, indexing service **18 passed and 4 skipped**. The four skipped
-  tests are alternatives requiring externally supplied disposable endpoints;
-  the corresponding Kafka and OpenSearch Testcontainers tests ran and passed.
-  The run used `JAVA_TOOL_OPTIONS=-Dapi.version=1.44` and the cached MinIO
-  image digest below.
-- Current Python worker unit suite:
-  `workers\document-processing\.venv\Scripts\python.exe -m pytest workers\document-processing\tests\unit -q`
-  passed **30 tests**.
-- `mvnw.cmd -B -ntp package` passed with **18 tests**, 0 failures, 0 errors
-  and 0 skipped in the previous ingestion phase: 5 service unit tests, 4 web/security tests and 9
-  Testcontainers integration tests.
-- The integration tests exercised PostgreSQL 16.6, Kafka Confluent 7.8.0 and
-  the locally cached MinIO image
-  `minio/minio@sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e`.
-  The run used `JAVA_TOOL_OPTIONS=-Dapi.version=1.44` and
-  `TEST_MINIO_IMAGE` set to that digest.
-- Tests covered sequential and concurrent idempotent requests, conflicting
-  keys, multipart upload, version preconditions, bulk rollback on storage
-  failure, Kafka publication, failed-send retry and deferred-version ordering.
-- Python worker tests passed: **17 passed, 1 skipped** using
-  `workers/document-processing/.venv/Scripts/python.exe -m pytest -q`. The
-  integration test was skipped because `KAFKA_BOOTSTRAP_SERVERS`,
-  `PLATFORM_API_URL` and `PLATFORM_API_TOKEN` were not configured.
-- Development and benchmark Compose configurations both passed
-  `docker compose ... config --quiet` during the previous phase. At that time
-  the dev stack was running: PostgreSQL,
-  Kafka, MinIO, Redis and OpenSearch report healthy; the worker joined
-  `document-worker-v1`. Kafka topics were created, the MinIO bucket initializer
-  exited 0, and OpenSearch's template, initial index and read/write aliases
-  were verified. OpenSearch reports yellow health as expected for this
-  single-node setup.
-- OpenSearch 2.19.1 rejected the Elasticsearch-only `flattened` mapping type.
-  The metadata mapping now uses OpenSearch's `flat_object`; the initializer
-  exits 0 and the installed template reports that type.
-- The isolated end-to-end test exercises authenticated Java upload, Kafka,
-  Python processing, OpenSearch keyword search, shortened update, stale-event
-  replay and deletion with real dependencies. See `tests/indexing-e2e/README.md`
-  for the environment and command. It does not cover crashes or concurrent
-  writers.
-- The Compose MinIO image uses the locally verified
-  `minio/minio@sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e`
-  digest (`RELEASE.2025-09-07T16-13-09Z`). Registry availability was not
-  verified. The `up --wait` invocation returned 1 even though the one-shot
-  initializers exited 0 and all long-running containers were healthy; status
-  and connectivity were checked separately.
+- Current document-worker suite: **35 passed, 1 skipped**. The skip is the
+  authenticated Java-ingestion integration test, which requires an API URL and
+  JWT not configured for this run.
+- Embedding API/configuration Pytest suite: **5 passed**. The pinned-model CPU
+  smoke test: **1 passed**; it generated and validated two real 384-D
+  multilingual vectors.
+- Live embedding HTTP probes returned model
+  `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2`, revision
+  `e8f8c211226b894fcb81acc59f3b34ba3efd5f42`, dimension 384 and CPU device.
+  Query and document vectors had L2 norm 1. A warm batch of 16 short texts took
+  84 ms (about 190 texts/s); the first measured single query took 381 ms.
+  Peak process RSS was 812,796 kB, with about 600 MiB current Docker memory
+  under the 2 GiB dev limit. This one-batch observation is not a sustained
+  benchmark.
+- The Java indexer suite passed with **22 tests, 0 failures and 8 skipped**
+  (Docker/Testcontainers and external-endpoint cases were unavailable in that
+  run). A separate Java integration test against the running OpenSearch 2.19.1
+  passed (**1 test, 0 skipped**) using an isolated temporary index; it verified
+  atomic version/tombstone behavior and the 384-D nested vector mapping. The
+  test removed its temporary index.
+- Dev and benchmark Compose profiles passed `config --quiet`; the embedding
+  image built successfully. The embedding service and OpenSearch were started
+  for live tests and both reported healthy, then stopped after validation.
+  `opensearch-init` exited 0 and installed the v2 template/index. The existing
+  persistent aliases still point to `documents-v1-000001`; no alias was
+  changed. Kafka, PostgreSQL, MinIO, Redis and the document worker were not
+  running during this embedding validation.
+- The full authenticated ingest → worker → index → search test passed in the
+  previous implementation phase before embeddings were added. It is not
+  evidence of this new event/artifact through a live full stack. No valid
+  platform JWT/API configuration was available for that end-to-end rerun.
+- Earlier ingestion validation passed 18 Java tests including Testcontainers
+  PostgreSQL/Kafka/MinIO integration. The opt-in `IndexingPipelineTest` passed
+  one complete authenticated keyword-ingestion pipeline before the vector
+  extension. Its existing evidence remains recorded, but does not validate
+  vector-search behavior.
+- `docker compose up --wait` can return 1 after successful one-shot
+  initializers exit; verify their exit code and long-running container health
+  separately. The local MinIO image is pinned to
+  `minio/minio@sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e`;
+  registry pull availability was not established.
+- The model has approximately 0.1B parameters; FP32 weights alone are roughly
+  400 MB. Runtime RSS observed here was about 794 MiB peak. Model sequence
+  length is 128 tokens, so longer chunks are truncated for embedding. This
+  multilingual baseline has not been quality-benchmarked.
 
 ## Limitations and recovery
 
@@ -170,17 +168,19 @@ unimplemented.
   database commit can leave an orphan object; inventory comparison and cautious
   operator cleanup are required. No automated orphan sweeper exists.
 - Kafka delivery is at least once. A send timeout can lead to duplicates and
-  out-of-version-order records. Future consumers must deduplicate and enforce
+  out-of-version-order records. Worker and indexer deduplicate and enforce
   document versions. The single-event relay retries indefinitely with bounded
   backoff; outbox age needs operational monitoring.
 - The worker does not update Java job status. Deletion hides search records
   using a retained tombstone; it does not remove stored objects. Semantic and
   hybrid search, operator replay and reconciliation remain unimplemented. Historical
   completion events without artifact keys need reprocessing.
-- The local Compose initializer provisions the old flat-chunk index, which is
-  incompatible with the new indexer. Use a fresh index and alias names or an
-  explicit controlled migration; never silently repoint existing aliases.
-  Alias filters do not protect direct OpenSearch GET-by-ID calls.
+- New Compose deployments provision the `atomic-document-v2` index. Existing
+  persistent volumes may still have the older `documents-v1-000001` index and
+  aliases. The v2 index can be created beside it, but a controlled reprocess,
+  validation and atomic alias switch are still required; never silently
+  repoint existing aliases. Alias filters do not protect direct OpenSearch
+  GET-by-ID calls.
 - Non-loopback OpenSearch connections require HTTPS and credentials, so the
   existing insecure Compose endpoint needs a secure proxy or a separate
   loopback-accessible local setup. Arbitrary metadata is stored but not indexed
@@ -198,6 +198,9 @@ unimplemented.
   replay its DLT records.
 - The worker's document-byte limit also bounds serialized processed artifacts,
   so chunk overlap or JSON expansion may reject an otherwise valid raw file.
+- Embeddings use a 128-token maximum model sequence length; longer chunks are
+  truncated for vector generation. Semantic and hybrid search endpoints and
+  retrieval-quality benchmarking remain unimplemented.
 - Idempotency records have no automatic expiry. JWT scopes grant access to all
   documents in this single-tenant deployment. Content extraction, malware
   scanning and production infrastructure hardening are not implemented.
@@ -244,6 +247,23 @@ requests, validation commands and operator recovery procedures.
   `docs/decisions/0005-atomic-document-indexing.md`,
   `docs/infrastructure/document-worker.md` and
   `docs/infrastructure/ingestion-service.md`.
+
+## Files created or modified for embeddings
+
+- `services/embedding-service/` contains the CPU-only FastAPI service, pinned
+  model/runtime configuration, Dockerfile, README and Pytest API/configuration
+  plus opt-in actual-model tests.
+- `workers/document-processing/src/document_worker/embeddings.py` and the
+  processing event/artifact pipeline now batch and validate model vectors.
+- `services/indexing-service/` validates vectors and provisions
+  `atomic-document-v2`; `infrastructure/docker/opensearch/index-template.json`
+  and `compose.yaml` provision matching local mappings and model cache.
+- `.env.example`, `compose.benchmark.yaml`,
+  `docs/decisions/0006-local-multilingual-embeddings.md`,
+  `docs/architecture/kafka-topics.md`,
+  `docs/architecture/opensearch-index.md`, `ARCHITECTURE.md`,
+  `docs/infrastructure/document-worker.md`,
+  `docs/infrastructure/local-development.md` and `PROJECT_STATUS.md`.
 
 ## Files created or modified for keyword search
 

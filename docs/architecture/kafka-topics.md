@@ -82,9 +82,12 @@ CloudEvents-style metadata may be adopted only with a documented schema registry
 The worker-to-indexer handoff extends the original payload additively. For an
 UPSERT, `artifactKey` points into the configured S3-compatible documents bucket
 to a UTF-8 JSON artifact containing document ID, version, raw content hash,
-document metadata and chunk bodies. The object is written before the Kafka
-event is published. Kafka records contain no raw document text. The consumer
-validates identity, version and content hash against the envelope.
+document metadata and chunk bodies with normalized dense embeddings. The object
+is written before the Kafka event is published. Kafka records contain no raw
+document text or vectors. The consumer validates identity, version and content
+hash against the envelope. New UPSERT completion events include
+`embeddingModel` and `embeddingDimension`, matching the artifact and each
+chunk's vector length.
 
 The `DELETE` operation has no artifact and represents a versioned tombstone.
 Consumers that predate these additions cannot index the processed content; old
@@ -101,10 +104,21 @@ alone and need reprocessing from their original ingestion event.
   "language":"en",
   "chunkIds":["019..."],
   "processingDurationMs": 145,
-  "embeddingModel":"sentence-transformers/all-MiniLM-L6-v2",
+  "embeddingModel":"sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
+  "embeddingModelRevision":"e8f8c211226b894fcb81acc59f3b34ba3efd5f42",
   "embeddingDimension":384
 }
 ```
+
+The referenced artifact adds root `embeddingModel`, `embeddingModelRevision`
+and `embeddingDimension` fields and one `embedding` array of finite normalized
+float values to each
+chunk object. The Java indexer verifies the array length, document/chunk
+counts, and model metadata before indexing. The embedding service and new
+`atomic-document-v2` vector mapping are specified in
+[ADR 0006](../decisions/0006-local-multilingual-embeddings.md). The physical
+index dimension is immutable; a dimension/model-generation change requires a
+new index and controlled reindex/alias transition.
 
 ## Event: DocumentIndexCompleted
 
