@@ -1,18 +1,19 @@
 # Ingestion-to-search end-to-end test
 
-This JUnit test starts disposable PostgreSQL 16.6, Kafka 7.8.0, MinIO and
-OpenSearch 2.19.1 with Testcontainers, then runs the real platform, indexer and
-search Spring applications and the real Python worker. Test-only JWT decoding
-is used and unauthenticated ingestion and search are rejected. Nothing is
-mocked in the processing, indexing or search path.
+This JUnit test starts disposable PostgreSQL 16.6, Kafka 7.8.0, MinIO,
+OpenSearch 2.19.1 and Redis 7.4.1 with Testcontainers, then runs the real
+platform, indexer and search Spring applications and the real Python worker.
+It uses the locally running pinned-model embedding service. Test-only JWT
+decoding is used and unauthenticated ingestion and search are rejected.
+Nothing is mocked in the processing, indexing, embedding or search path.
 
-The test uploads and searches a multi-chunk document through the authenticated
-keyword API, including source filtering, highlighting and an explanation
-response. It updates the document to one chunk, replays the original
-processing-completed event after update and deletion, waits for the indexer to
-commit each replay, verifies stale content is no longer returned by the search
-API and checks both dead-letter topics are empty. It tests keyword retrieval,
-not vectors. Process crash recovery and concurrent writers are not covered.
+The test uploads and indexes a multi-chunk document and exercises keyword,
+semantic and hybrid retrieval, including source filtering, highlighting,
+explanations and a repeat-query Redis cache hit. It updates the document,
+replays the original processing-completed event after update and deletion,
+waits for the indexer to commit each replay, verifies stale content is no
+longer returned, and checks both dead-letter topics are empty. Process crash
+recovery and concurrent writers are not covered.
 
 ## Prerequisites and execution
 
@@ -22,6 +23,20 @@ not vectors. Process crash recovery and concurrent writers are not covered.
   in its `.venv`; alternatively set `PYTHON_EXECUTABLE` to an **absolute** path
   to a Python executable with those dependencies. A missing interpreter or
   Docker is a test failure, not a skip.
+- Start the real pinned-model embedding service on host port 18081. Build its
+  image and launch it with the persistent model cache (the first run downloads
+  the model and requires network access):
+
+```powershell
+docker build -f services/embedding-service/Dockerfile -t distributed-retrieval-embedding-service:local .
+docker volume create distributed-retrieval-embedding-model-cache
+docker run -d --name retrieval-embedding-e2e -p 127.0.0.1:18081:8081 `
+  --mount source=distributed-retrieval-embedding-model-cache,target=/models `
+  -e HF_HOME=/models distributed-retrieval-embedding-service:local
+Invoke-RestMethod http://127.0.0.1:18081/health/ready
+```
+
+Stop the service with `docker stop retrieval-embedding-e2e` after the test.
 - Set `TEST_MINIO_IMAGE` if the default
   `minio/minio:RELEASE.2025-02-07T23-21-09Z` image is unavailable.
 

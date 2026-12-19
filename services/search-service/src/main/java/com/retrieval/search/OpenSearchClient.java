@@ -42,15 +42,7 @@ class OpenSearchClient {
         match.put("query", r.query()).put("type", r.phrase() ? "phrase" : "best_fields")
                 .put("_name", r.phrase() ? "keyword_phrase" : "keyword_full_text");
         match.putArray("fields").add("title^" + p.titleBoost()).add("content^" + p.contentBoost());
-        ArrayNode filter = bool.putArray("filter");
-        filter.addObject().putObject("term").put("deleted", false);
-        if (r.filters() != null) {
-            terms(filter, "language", r.filters().language());
-            terms(filter, "source", r.filters().source());
-            terms(filter, "mimeType", r.filters().mimeType());
-            terms(filter, "documentId", r.filters().documentId());
-            terms(filter, "documentVersion", r.filters().documentVersion());
-        }
+        addFilters(bool.putArray("filter"), r);
         if (r.highlight()) {
             ObjectNode highlight = body.putObject("highlight");
             highlight.put("encoder", "html");
@@ -63,12 +55,67 @@ class OpenSearchClient {
         return body;
     }
 
+    private void addFilters(ArrayNode filter, SearchRequest r) {
+        filter.addObject().putObject("term").put("deleted", false);
+        if (r.filters() != null) {
+            terms(filter, "language", r.filters().language());
+            terms(filter, "source", r.filters().source());
+            terms(filter, "mimeType", r.filters().mimeType());
+            terms(filter, "documentId", r.filters().documentId());
+            terms(filter, "documentVersion", r.filters().documentVersion());
+        }
+    }
+
+    private void identityFilters(ArrayNode filter, SemanticProperties s) {
+        filter.addObject().putObject("term").put("embeddingModel", s.model());
+        filter.addObject().putObject("term").put("embeddingModelRevision", s.revision());
+        filter.addObject().putObject("term").put("embeddingDimension", s.dimension());
+    }
+
+    ObjectNode semanticQuery(SearchRequest request, double[] vector, int candidates, SemanticProperties s) {
+        ObjectNode body = mapper.createObjectNode();
+        body.put("from", 0).put("size", candidates).put("track_total_hits", true);
+        body.putArray("_source").add("documentId").add("documentVersion").add("title").add("source").add("metadata");
+        ArrayNode sorts = body.putArray("sort");
+        sorts.addObject().putObject("_score").put("order", "desc");
+        sorts.addObject().putObject("documentId").put("order", "asc");
+        ObjectNode root = body.putObject("query").putObject("bool");
+        ArrayNode outer = root.putArray("filter");
+        addFilters(outer, request);
+        identityFilters(outer, s);
+        ObjectNode nested = root.putArray("must").addObject().putObject("nested");
+        nested.put("path", "chunks").put("score_mode", "max");
+        ObjectNode knn = nested.putObject("query").putObject("knn").putObject("chunks.embedding");
+        ArrayNode values = knn.putArray("vector");
+        for (double value : vector) values.add(value);
+        knn.put("k", candidates);
+        ArrayNode filters = knn.putObject("filter").putObject("bool").putArray("filter");
+        addFilters(filters, request);
+        identityFilters(filters, s);
+        return body;
+    }
+
     private void terms(ArrayNode filter, String field, List<?> values) {
         if (values != null && !values.isEmpty())
             filter.addObject().putObject("terms").set(field, mapper.valueToTree(values));
     }
 
     SearchResponse search(SearchRequest request, boolean explain, String requestId) {
+        return execute(query(request, explain), requestId, explain);
+    }
+
+    SearchResponse keywordCandidates(SearchRequest request, int candidates, SemanticProperties s, String id) {
+        ObjectNode body = query(request, request.explain());
+        body.put("from", 0).put("size", candidates);
+        identityFilters((ArrayNode) body.at("/query/bool/filter"), s);
+        return execute(body, id, request.explain());
+    }
+
+    SearchResponse semanticCandidates(SearchRequest request, double[] vector, int candidates, SemanticProperties s, String id) {
+        return execute(semanticQuery(request, vector, candidates, s), id, false);
+    }
+
+    private SearchResponse execute(ObjectNode body, String requestId, boolean explain) {
         HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(p.opensearchUrl().replaceAll("/+$", "")
                         + "/" + p.readAlias() + "/_search?allow_partial_search_results=false"))
                 .timeout(p.requestTimeout()).header("Content-Type", "application/json");
@@ -78,7 +125,7 @@ class OpenSearchClient {
         }
         try {
             HttpResponse<String> response = client.send(builder.POST(HttpRequest.BodyPublishers.ofString(
-                    mapper.writeValueAsString(query(request, explain)))).build(), HttpResponse.BodyHandlers.ofString());
+                    mapper.writeValueAsString(body))).build(), HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() < 200 || response.statusCode() >= 300) throw unavailable();
             return parse(mapper.readTree(response.body()), requestId, explain);
         } catch (HttpTimeoutException e) {

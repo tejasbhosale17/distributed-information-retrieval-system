@@ -18,7 +18,13 @@ public record SearchRequest(
         Boolean highlight,
         Boolean phrase,
         Boolean explain,
-        @Valid Ranking ranking) {
+        @Valid Ranking ranking,
+        Mode mode) {
+    public enum Mode { KEYWORD, SEMANTIC, HYBRID }
+    public SearchRequest(String query, Integer size, Integer from, Filters filters, Boolean highlight,
+            Boolean phrase, Boolean explain, Ranking ranking) {
+        this(query, size, from, filters, highlight, phrase, explain, ranking, null);
+    }
     public SearchRequest {
         if (size == null) size = 10;
         if (from == null) from = 0;
@@ -37,5 +43,6 @@ public record SearchRequest(
             @Size(max = 100) List<@NotBlank @Size(max = 256) String> mimeType,
             @Size(max = 100) List<@NotBlank @Size(max = 256) String> documentId,
             @Size(max = 100) List<@NotNull @Min(1) Long> documentVersion) {}
-    public record Ranking(@Min(1) Integer rrfK, @Min(1) Integer bm25Candidates, @Min(1) Integer semanticCandidates) {}
+    public record Ranking(@Min(1) Integer rrfK, @Min(1) Integer bm25Candidates,
+            @Min(1) Integer semanticCandidates) {}
 }

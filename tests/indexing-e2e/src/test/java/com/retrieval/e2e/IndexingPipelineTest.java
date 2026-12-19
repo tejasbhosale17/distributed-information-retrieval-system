@@ -61,6 +61,7 @@ import software.amazon.awssdk.services.s3.S3Configuration;
 class IndexingPipelineTest {
     private static final String USER = "integration-user";
     private static final String PASSWORD = "integration-password";
+    private static final String REDIS_PASSWORD = "integration-redis-password";
     private static final String BUCKET = "integration-documents";
     private static final String INPUT = "document.ingestion.requested.v1";
     private static final String OUTPUT = "document.processing.completed.v1";
@@ -85,6 +86,10 @@ class IndexingPipelineTest {
             .withEnv("OPENSEARCH_JAVA_OPTS", "-Xms512m -Xmx512m")
             .withExposedPorts(9200).waitingFor(Wait.forHttp("/_cluster/health").forPort(9200))
             .withStartupTimeout(Duration.ofMinutes(3));
+    @Container static final GenericContainer<?> REDIS = new GenericContainer<>(
+            DockerImageName.parse("redis:7.4.1-alpine"))
+            .withCommand("redis-server", "--requirepass", REDIS_PASSWORD)
+            .withExposedPorts(6379);
 
     @Test
     void ingestionProcessingIndexingUpdateStaleReplayAndDelete() throws Exception {
@@ -114,11 +119,16 @@ class IndexingPipelineTest {
             assertThat(first.path("chunks").size()).isGreaterThan(1);
             assertSearch(searchApi, id, "firstversionmarker", true);
             assertExplanation(searchApi, id, "firstversionmarker");
+            assertRetrievalMode(searchApi, id, "firstversionmarker", "SEMANTIC");
+            String cacheState = assertRetrievalMode(searchApi, id, "firstversionmarker", "HYBRID");
+            assertThat(cacheState).isIn("MISS", "BYPASS");
+            assertThat(assertRetrievalMode(searchApi, id, "firstversionmarker", "HYBRID")).isEqualTo("HIT");
             ConsumerRecord<String, String> firstEvent = awaitEvent(events, id, 1, worker);
 
             mutate("PUT", api + "/" + id, "1", document("secondversionmarker short document"));
             JsonNode updated = awaitDocument(id, 2, worker);
             assertThat(updated.path("chunks").size()).isEqualTo(1);
+            awaitCacheExpiry();
             assertSearch(searchApi, id, "secondversionmarker", true);
             assertSearch(searchApi, id, "firstversionmarker", false);
 
@@ -128,6 +138,7 @@ class IndexingPipelineTest {
 
             mutate("DELETE", api + "/" + id, "2", null);
             awaitDeleted(id, 3, worker);
+            awaitCacheExpiry();
             replayAndAwaitCommit(producer, firstEvent);
             assertThat(readDocument(id).path("documentVersion").asInt()).isEqualTo(3);
             assertSearch(searchApi, id, "secondversionmarker", false);
@@ -199,7 +210,8 @@ class IndexingPipelineTest {
                 "--indexer.s3-secret-key=" + PASSWORD,
                 "--indexer.max-artifact-bytes=10485760",
                 "--indexer.max-chunks=10000",
-                "--indexer.max-content-chars=10000000");
+                "--indexer.max-content-chars=10000000",
+                "--indexer.embedding-dimension=384");
     }
 
     private static ConfigurableApplicationContext startSearch() {
@@ -216,6 +228,21 @@ class IndexingPipelineTest {
                 "--search.audience=search",
                 "--search.title-boost=3.0",
                 "--search.content-boost=1.0",
+                "--search.semantic.embedding-url=http://127.0.0.1:18081",
+                "--search.semantic.model=sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
+                "--search.semantic.revision=e8f8c211226b894fcb81acc59f3b34ba3efd5f42",
+                "--search.semantic.dimension=384",
+                "--search.semantic.connect-timeout=3s",
+                "--search.semantic.request-timeout=10s",
+                "--search.semantic.rrf-k=60",
+                "--search.semantic.bm25-candidates=100",
+                "--search.semantic.semantic-candidates=100",
+                "--search.semantic.redis-uri=redis://:" + REDIS_PASSWORD + "@"
+                        + REDIS.getHost() + ":" + REDIS.getMappedPort(6379) + "/0",
+                "--search.semantic.index-generation=e2e-vector-v2",
+                "--search.semantic.redis-timeout=500ms",
+                "--search.semantic.cache-ttl=1s",
+                "--search.semantic.cache-namespace=e2e-search",
                 "--search.connect-timeout=3s",
                 "--search.request-timeout=10s");
     }
@@ -279,6 +306,8 @@ class IndexingPipelineTest {
         env.put("S3_REGION", "us-east-1");
         env.put("S3_ACCESS_KEY", USER);
         env.put("S3_SECRET_KEY", PASSWORD);
+        env.put("EMBEDDING_SERVICE_URL", "http://127.0.0.1:18081");
+        env.put("EMBEDDING_DIMENSION", "384");
         env.put("WORKER_CHUNK_TOKENS", "8");
         env.put("WORKER_CHUNK_OVERLAP_TOKENS", "2");
         return builder.start();
@@ -348,7 +377,7 @@ class IndexingPipelineTest {
         assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
         JsonNode body = JSON.readTree(response.body());
         assertThat(body.path("mode").asText()).isEqualTo("KEYWORD");
-        assertThat(body.path("cache").asText()).isEqualTo("BYPASS");
+        assertThat(body.path("cache").asText()).isIn("MISS", "BYPASS");
         JsonNode hits = body.path("hits");
         boolean found = false;
         for (JsonNode hit : hits) {
@@ -374,6 +403,30 @@ class IndexingPipelineTest {
         assertThat(hit.path("documentId").asText()).isEqualTo(id);
         assertThat(hit.path("matchedQueries").get(0).asText()).isEqualTo("keyword_full_text");
         assertThat(hit.path("explanation").path("value").asDouble()).isPositive();
+    }
+
+    private static String assertRetrievalMode(String searchApi, String id, String query, String mode)
+            throws Exception {
+        String body = JSON.writeValueAsString(Map.of(
+                "mode", mode,
+                "query", query,
+                "size", 10,
+                "filters", Map.of("source", List.of("test")),
+                "ranking", Map.of("rrfK", 60, "bm25Candidates", 10, "semanticCandidates", 10)));
+        HttpResponse<String> response = request("POST", searchApi, body, true);
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+        JsonNode result = JSON.readTree(response.body());
+        assertThat(result.path("mode").asText()).isEqualTo(mode);
+        JsonNode hits = result.path("hits");
+        assertThat(hits.isArray()).isTrue();
+        assertThat(hits.size()).isPositive();
+        assertThat(hits.get(0).path("documentId").asText()).isEqualTo(id);
+        assertThat(hits.get(0).path("score").asDouble()).isPositive();
+        return result.path("cache").asText();
+    }
+
+    private static void awaitCacheExpiry() throws InterruptedException {
+        Thread.sleep(1200);
     }
 
     private static HttpResponse<String> request(String method, String url, String body) throws Exception {

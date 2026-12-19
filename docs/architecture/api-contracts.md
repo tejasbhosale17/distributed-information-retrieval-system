@@ -163,57 +163,75 @@ All control endpoints require an admin role and use `Idempotency-Key` where muta
 
 ## Search API
 
-### POST `/api/v1/search` (planned dispatcher)
+### Search endpoints
 
-The generic dispatcher and semantic/hybrid modes are planned. The implemented
-keyword and explain routes are described below.
+The authenticated search service supports a generic dispatcher and dedicated
+keyword, semantic, hybrid, and keyword-explain routes:
+
+- `POST /api/v1/search` — dispatches using `mode`, default `KEYWORD`.
+- `POST /api/v1/search/keyword`
+- `POST /api/v1/search/semantic`
+- `POST /api/v1/search/hybrid`
+- `POST /api/v1/search/explain` — keyword-only explanation.
+
+All routes require a JWT with the `search.read` scope. Dedicated routes reject
+a request whose optional `mode` conflicts with that route.
 
 ```json
 {
-  "mode": "KEYWORD",
+  "mode": "HYBRID",
   "query": "distributed retrieval",
   "size": 10,
   "from": 0,
   "filters": {"language": ["en"], "source": ["dataset"]},
   "ranking": {"rrfK": 60, "bm25Candidates": 100, "semanticCandidates": 100},
   "highlight": true,
-  "explain": false
+  "explain": true
 }
 ```
 
-Mode values: `KEYWORD`, `SEMANTIC`, `HYBRID`. `size` is 1–100, `from` 0–10,000.
+Mode values are `KEYWORD`, `SEMANTIC`, and `HYBRID`. `query` is required and at
+most 1,000 characters; `size` is 1–100, `from` is 0–10,000, and their sum may
+not exceed 10,000. Unknown JSON fields are rejected. Optional ranking values
+`rrfK`, `bm25Candidates`, and `semanticCandidates` override validated service
+defaults; the latter two are bounded to 1–1,000 for semantic/hybrid retrieval.
+Semantic pagination cannot exceed its candidate set; hybrid pagination cannot
+exceed the combined candidate sets.
 
-### Specialized endpoints
+Filters support only indexed `language`, `source`, `mimeType`, `documentId`,
+and `documentVersion` fields. Values within one filter are ORed; different
+filters are ANDed. Arbitrary keys in the JSON `metadata` object are not
+searchable or filterable. Keyword results use BM25 and sort by score
+descending then document ID ascending. `phrase: true` requests an exact phrase
+for keyword retrieval and the hybrid keyword leg; it does not constrain ANN.
 
-- `POST /api/v1/search/keyword`
-- `POST /api/v1/search/semantic`
-- `POST /api/v1/search/hybrid`
+Semantic retrieval embeds the query with the pinned embedding service, validates
+model identity, dimension, finite values and normalization, then searches
+nested `chunks.embedding` vectors through the `documents-read` alias. Filters,
+tombstones and root embedding identity constrain candidates. Results represent
+root documents scored by their best chunk.
 
-The implemented service currently exposes `POST /api/v1/search/keyword` and
-`POST /api/v1/search/explain`; semantic and hybrid routes remain planned.
-Keyword request fields are `query`, `size`, `from`, `filters`, `phrase`,
-`highlight`, and `explain`. Filters support `language`, `source`, `mimeType`,
-`documentId`, and `documentVersion` against indexed fields. Values within one
-filter are ORed, and different filters are ANDed. Arbitrary keys within the
-JSON `metadata` object are not searchable with the current index mapping.
-Results are ordered by BM25 score descending then document ID ascending. Both
-routes require a JWT with the `search.read` scope.
+Hybrid retrieval requires both keyword and semantic candidates. It deduplicates
+by document ID and sums `1/(rrfK + one-based rank)`. It returns 503 rather than
+silently falling back to keyword-only when embedding or either retriever fails.
+Explanation requests return bounded OpenSearch BM25 details and ranking
+parameters; there is no per-hit ANN or fusion trace.
 
-### POST `/api/v1/search/explain`
-
-Returns a bounded, structured BM25 explanation tree for each hit. It does not
-expose raw OpenSearch descriptions, secrets, or infrastructure addresses.
-There is no ANN or fusion trace in the keyword-only implementation.
+Keyword totals are exact when OpenSearch reports complete results. Semantic
+totals count returned ANN candidates; hybrid totals count the distinct
+candidate union. Neither is a corpus-wide exact total. ANN and bounded
+candidates may underfill pages, and pagination has no snapshot guarantee.
 
 ### Search response
 
 ```json
 {
   "requestId": "01J...",
-  "mode": "KEYWORD",
+  "mode": "HYBRID",
   "tookMs": 42,
-  "cache": "BYPASS",
-  "total": 1234,
+  "cache": "MISS",
+  "total": 42,
+  "ranking": {"rrfK": 60, "bm25Candidates": 100, "semanticCandidates": 100},
   "hits": [
     {
       "documentId": "01J...",
@@ -234,6 +252,16 @@ There is no ANN or fusion trace in the keyword-only implementation.
   ]
 }
 ```
+
+`cache` is `HIT`, `MISS`, or `BYPASS`. Redis caching is opt-in and enabled
+only when both `SEARCH_REDIS_URI` and `SEARCH_INDEX_GENERATION` are set. Keys
+include effective request settings, embedding model identity, OpenSearch
+origin/alias, authenticated subject and authorities, and the explicit index
+generation. Only successful non-empty results are cached; Redis failure and
+timeout bypass the cache, while entries may remain stale until TTL expires.
+Operators must rotate the generation in coordination with alias switches;
+ordinary document updates/deletes do not invalidate entries immediately.
+Unauthenticated requests are not served from cache.
 
 ## RAG API (advanced)
 

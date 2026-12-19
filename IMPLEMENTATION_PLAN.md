@@ -157,18 +157,26 @@ query contract support the remaining planned filter behavior.
 
 **Acceptance criteria**
 
-- One configurable local embedding model produces stable document/query vectors.
+- One configurable local embedding model produces normalized document/query vectors; the search client validates the response identity, revision, dimension, finiteness and unit norm.
 - Vector dimensions are validated against both mapping and model output.
-- RRF `k`, BM25 candidate count and semantic candidate count are configurable and included in explain metadata.
-- Search cache key includes mode, query, filters, page, result size, embedding/model ID and active index generation.
-- Redis outage bypasses cache and returns live search.
-- Cache TTL and stale-entry invalidation are configured and tested.
+- RRF `k`, BM25 candidate count and semantic candidate count are configurable; ranking settings are returned when semantic/hybrid requests ask for explanation metadata.
+- Search cache keys include effective request parameters, model identity, OpenSearch origin/alias, authenticated subject/authorities and explicit index generation.
+- Redis outage/timeouts bypass cache and execute live search; TTL expiry is tested.
+- Alias changes require coordinated index-generation rotation. Ordinary content updates may remain stale until TTL expires; automatic invalidation is not implemented.
+- The complete upload → processing → vector indexing → semantic/hybrid search path is covered by the opt-in Testcontainers pipeline.
 - Search quality fixture reports precision@10, recall@10, nDCG@10 and MRR for BM25, semantic and hybrid.
 
 **Tradeoffs**
 
 - ANN search trades recall for latency; exact comparisons are limited to benchmark fixtures.
-- Redis cache invalidation is TTL-led rather than global purge for MVP.
+- Redis cache invalidation is TTL-led rather than global purge for MVP. Alias generation is an operator-managed deployment value, not automatically detected.
+
+**Current implementation note:** Semantic and hybrid APIs, nested-vector ANN
+retrieval, configurable RRF, scoped Redis caching and dependency handling are
+implemented. The live ingestion-to-hybrid pipeline and targeted Java suites
+have passed. Phase 5 remains in progress until ground-truth retrieval-quality
+evaluation and benchmark fixtures are implemented; candidate totals are not
+corpus-wide hit counts, and metadata filtering is limited to indexed fields.
 
 ## Phase 6 — Control plane and reliability
 

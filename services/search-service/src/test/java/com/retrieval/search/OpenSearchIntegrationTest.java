@@ -87,4 +87,98 @@ class OpenSearchIntegrationTest {
         SearchRequest.Filters absent = new SearchRequest.Filters(List.of("fr"), null, null, null, null);
         assertThat(client.search(new SearchRequest("alpha", 10, 0, absent, false, false, false, null), false, "r").total()).isZero();
     }
+
+    @Test void nestedLuceneAnnFiltersBeforeSelectingRootCandidatesAndRespectsAlias() throws Exception {
+        send("PUT", "/vectors-v2", """
+                {"settings":{"index":{"knn":true,"number_of_shards":1}},"mappings":{"properties":{
+                "documentId":{"type":"keyword"},"documentVersion":{"type":"long"},"title":{"type":"text"},
+                "content":{"type":"text"},"language":{"type":"keyword"},"deleted":{"type":"boolean"},
+                "visible":{"type":"boolean"},"embeddingModel":{"type":"keyword"},
+                "embeddingModelRevision":{"type":"keyword"},"embeddingDimension":{"type":"integer"},
+                "chunks":{"type":"nested","properties":{"embedding":{"type":"knn_vector","dimension":2,
+                "method":{"name":"hnsw","space_type":"cosinesimil","engine":"lucene",
+                "parameters":{"ef_construction":128,"m":16}}}}}}}}
+                """);
+        send("POST", "/_aliases", """
+                {"actions":[{"add":{"index":"vectors-v2","alias":"vectors-read","filter":{"term":{"visible":true}}}}]}
+                """);
+        for (String[] row : List.of(
+                new String[]{"a","en","false","true","model","rev","[1,0]"},
+                new String[]{"b","en","false","true","model","rev","[0.8,0.6]"},
+                new String[]{"c","fr","false","true","model","rev","[1,0]"},
+                new String[]{"d","en","false","true","model","rev","[0.6,0.8]"},
+                new String[]{"e","en","true","true","model","rev","[1,0]"},
+                new String[]{"f","en","false","false","model","rev","[1,0]"},
+                new String[]{"g","en","false","true","other","rev","[1,0]"},
+                new String[]{"h","en","false","true","model","old","[1,0]"})) {
+            send("PUT", "/vectors-v2/_doc/" + row[0] + "?refresh=true", """
+                    {"documentId":"%s","documentVersion":1,"title":"alpha","content":"alpha",
+                    "language":"%s","deleted":%s,"visible":%s,"embeddingModel":"%s",
+                    "embeddingModelRevision":"%s","embeddingDimension":2,"chunks":[{"embedding":%s}]}
+                    """.formatted((Object[]) row));
+        }
+        send("PUT", "/vectors-v2/_doc/a?refresh=true", """
+                {"documentId":"a","documentVersion":1,"title":"alpha","content":"alpha",
+                "language":"en","deleted":false,"visible":true,"embeddingModel":"model",
+                "embeddingModelRevision":"rev","embeddingDimension":2,
+                "chunks":[{"embedding":[0,1]},{"embedding":[1,0]}]}
+                """);
+        send("PUT", "/vectors-v2/_doc/i?refresh=true", """
+                {"documentId":"i","documentVersion":1,"title":"alpha","content":"alpha",
+                "language":"en","deleted":false,"visible":true,"embeddingModel":"model",
+                "embeddingModelRevision":"rev","embeddingDimension":3,"chunks":[{"embedding":[1,0]}]}
+                """);
+        SemanticProperties s = new SemanticProperties("http://localhost:8000", "model", "rev", 2,
+                Duration.ofSeconds(1), Duration.ofSeconds(2), 60, 2, 2, "", Duration.ofSeconds(1),
+                Duration.ofSeconds(60), "test", "");
+        OpenSearchClient vectors = new OpenSearchClient(new SearchProperties(url, "vectors-read", "", "",
+                "https://issuer.example", "aud", 3, 1, Duration.ofSeconds(5), Duration.ofSeconds(20)), new ObjectMapper());
+        SearchRequest request = new SearchRequest("alpha", 2, 0,
+                new SearchRequest.Filters(List.of("en"), null, null, List.of("b", "c", "d", "e", "g", "h", "i"), null),
+                false, false, false, null);
+        SearchResponse result = vectors.semanticCandidates(request, new double[]{1, 0}, 2, s, "test");
+        assertThat(result.hits()).extracting(SearchResponse.Hit::documentId).containsExactly("b", "d");
+        assertThat(result.total()).isEqualTo(2);
+        SearchRequest multiChunk = new SearchRequest("alpha", 2, 0,
+                new SearchRequest.Filters(null, null, null, List.of("a", "b"), null), false, false, false, null);
+        SearchResponse bestChunk = vectors.semanticCandidates(multiChunk, new double[]{1, 0}, 2, s, "test");
+        assertThat(bestChunk.hits()).extracting(SearchResponse.Hit::documentId).containsExactly("a", "b");
+        assertThat(bestChunk.hits().getFirst().score()).isGreaterThan(bestChunk.hits().getLast().score());
+        assertThat(vectors.keywordCandidates(request, 10, s, "test").hits())
+                .extracting(SearchResponse.Hit::documentId).containsExactlyInAnyOrder("b", "d");
+        SearchRequest aliasRequest = new SearchRequest("alpha", 2, 0,
+                new SearchRequest.Filters(List.of("en"), null, null, List.of("b", "d", "f"), null),
+                false, false, false, null);
+        assertThat(vectors.semanticCandidates(aliasRequest, new double[]{1, 0}, 2, s, "test").hits())
+                .extracting(SearchResponse.Hit::documentId).doesNotContain("f");
+        com.sun.net.httpserver.HttpServer embeddings = com.sun.net.httpserver.HttpServer.create(
+                new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        embeddings.createContext("/v1/embeddings/query", exchange -> {
+            byte[] data = """
+                    {"model":"model","revision":"rev","dimension":2,"normalized":true,"embedding":[1,0]}
+                    """.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, data.length);
+            exchange.getResponseBody().write(data);
+            exchange.close();
+        });
+        embeddings.start();
+        SemanticProperties live = new SemanticProperties("http://127.0.0.1:" + embeddings.getAddress().getPort(),
+                "model", "rev", 2, Duration.ofSeconds(1), Duration.ofSeconds(2), 60, 2, 2, "",
+                Duration.ofSeconds(1), Duration.ofSeconds(60), "test", "");
+        SearchCache cache = new SearchCache(live, new ObjectMapper());
+        try {
+            SearchProperties search = new SearchProperties(url, "vectors-read", "", "", "https://issuer.example",
+                    "aud", 3, 1, Duration.ofSeconds(5), Duration.ofSeconds(20));
+            SearchExecutor executor = new SearchExecutor(vectors, new EmbeddingClient(live, new ObjectMapper()), cache, live, search);
+            var auth = org.springframework.security.authentication.UsernamePasswordAuthenticationToken.authenticated(
+                    "subject", "", List.of(new org.springframework.security.core.authority.SimpleGrantedAuthority("SCOPE_search.read")));
+            SearchResponse hybrid = executor.run(request, SearchRequest.Mode.HYBRID, false, "hybrid", auth);
+            assertThat(hybrid.total()).isEqualTo(2);
+            assertThat(hybrid.hits()).extracting(SearchResponse.Hit::documentId).containsExactly("b", "d");
+            SearchRequest page = new SearchRequest("alpha", 1, 1, request.filters(), false, false, false, null);
+            SearchResponse semantic = executor.run(page, SearchRequest.Mode.SEMANTIC, false, "semantic", auth);
+            assertThat(semantic.total()).isEqualTo(2);
+            assertThat(semantic.hits()).extracting(SearchResponse.Hit::documentId).containsExactly("d");
+        } finally { embeddings.stop(0); cache.close(); }
+    }
 }

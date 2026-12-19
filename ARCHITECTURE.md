@@ -4,7 +4,8 @@
 
 This repository will implement a production-style, fault-tolerant distributed information retrieval and hybrid search engine. The architecture prioritizes durable ingestion, version-aware indexing, observable pipeline recovery, and retrieval quality over the number of deployed services.
 
-This document describes the approved MVP architecture and planned extensions. It is an architecture artifact, not an implementation record.
+This document describes the approved MVP architecture and planned extensions.
+Implementation and verification state are tracked in `PROJECT_STATUS.md`.
 
 **Ingestion implementation note:** `services/platform-api` is the first
 Java Maven module. It uses Spring JDBC for explicit PostgreSQL transactions,
@@ -40,6 +41,7 @@ flowchart LR
   end
   subgraph Python[Python runtime]
     Worker[document-worker<br/>processing]
+    Embed[embedding-service<br/>local CPU model]
     RAG[rag-api / optional MVP+]
   end
   PG[(PostgreSQL)]
@@ -62,7 +64,8 @@ flowchart LR
   Indexer --> Open
   Search --> Open
   Search --> Redis
-  Search -->|embeddings| Worker
+  Search -->|query embeddings| Embed
+  Worker -->|chunk embeddings| Embed
   RAG --> Search
 ```
 
@@ -100,12 +103,16 @@ Responsibilities:
 
 Not owned: raw document storage or canonical document metadata writes.
 
-The current implementation provides authenticated keyword and explain
-endpoints only. It queries root `title` and aggregate `content` fields through
-the filtered read alias; filters are restricted to indexed source, language,
-MIME type, document ID and version fields. Semantic/hybrid retrieval, Redis
-caching, and arbitrary JSON metadata/date filtering remain planned. See
-`services/search-service/README.md` and `PROJECT_STATUS.md` for exact behavior.
+The current implementation provides authenticated keyword, semantic, hybrid,
+and explain endpoints. It queries root `title` and aggregate `content` fields,
+and nested chunk vectors, through the filtered read alias. Filters are
+restricted to indexed source, language, MIME type, document ID and version
+fields. Hybrid retrieval uses bounded BM25 and ANN candidate lists with
+configurable Reciprocal Rank Fusion. Redis caching is opt-in, authorization-
+scoped, TTL-bounded, and keyed by an operator-managed index generation.
+Arbitrary JSON metadata/date filtering and automatic alias-change detection
+remain out of scope. See `services/search-service/README.md` and
+`PROJECT_STATUS.md` for exact behavior and limitations.
 
 ### 3.3 Python `document-worker` (MVP)
 
@@ -134,9 +141,9 @@ A local CPU-only HTTP service shared by document processing and query clients.
 It pins an openly available multilingual sentence-transformer model revision,
 normalizes vectors, bounds request batches, validates the configured dimension,
 and exposes liveness/readiness and model identity. It has no mandatory paid API
-dependency. Document processing sends chunk batches; the search API can request
-query vectors from the same model. Search API semantic/hybrid integration is a
-separate implementation phase.
+dependency. Document processing sends chunk batches; the search API requests
+query vectors from the same model and rejects mismatched model identity or
+invalid vectors.
 
 ### 3.5 Java `indexing-service` (MVP)
 
@@ -285,7 +292,7 @@ The system provides at-least-once delivery. It does not claim exactly-once end-t
 - **Updates:** an older version cannot overwrite a newer version in OpenSearch; consumer or reconciliation logic compares version metadata.
 - **Deletion:** logical deletion in PostgreSQL first, indexed document deletion second. Search code filters/deletes stale results; reconciliation repairs it.
 - **Outbox:** database commit then at-least-once publish; duplicates are protected by event ID.
-- **Cache:** Redis is eventually consistent and may serve stale reads within configured TTL; the cache key includes index alias generation and document index generation.
+- **Cache:** Redis is optional and fail-open; successful non-empty results may be stale until TTL expires. Cache keys include authenticated subject/scopes, effective search parameters, model identity, alias, and the explicit operator-managed index generation. Alias changes require coordinated generation rotation; no automatic alias detection or distributed atomic switch is provided.
 
 ## 10. Failure recovery
 
@@ -298,7 +305,8 @@ The system provides at-least-once delivery. It does not claim exactly-once end-t
 | OpenSearch unavailable | index event stays retryable | backoff and lease/DLT handling |
 | Partial bulk failure | per-item failures recorded | reconcile or targeted replay |
 | PostgreSQL unavailable | request fails or readiness false | retry after dependency health restores |
-| Redis unavailable | cache bypass; Redis failures do not block search | circuit breaker and direct search |
+| Redis unavailable | cache bypass; bounded Redis failures do not block search | direct search; no circuit breaker is currently implemented |
+| Embedding service unavailable | semantic and hybrid return a sanitized retryable 503; hybrid does not silently become keyword-only | restore embedding service and retry with bounded client backoff |
 | S3 unavailable | ingestion upload fails before accepted transaction; existing status can retry upload | explicit retry job |
 | Worker termination mid-job | job lease expires; next worker claims job | idempotent re-processing |
 | Out-of-order event | old version is ignored or reconciled | reconciliation from canonical row |

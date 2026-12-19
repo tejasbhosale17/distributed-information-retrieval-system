@@ -56,7 +56,7 @@ class CorrelationFilter extends OncePerRequestFilter {
 @RestControllerAdvice
 class ErrorHandler {
     private static final Logger log = LoggerFactory.getLogger(ErrorHandler.class);
-    @ExceptionHandler({MethodArgumentNotValidException.class, HttpMessageNotReadableException.class})
+    @ExceptionHandler({MethodArgumentNotValidException.class, HttpMessageNotReadableException.class, InvalidSearchRequest.class})
     ResponseEntity<ApiErrors.ErrorBody> invalid(Exception e, HttpServletRequest request) {
         return ResponseEntity.badRequest().body(ApiErrors.body(request, "INVALID_REQUEST", "Invalid search request", false));
     }
@@ -87,6 +87,8 @@ class ErrorHandler {
                 .body(ApiErrors.body(request, "INTERNAL_ERROR", "An internal error occurred", false));
     }
 }
+
+class InvalidSearchRequest extends RuntimeException {}
 
 class DependencyException extends RuntimeException {
     final HttpStatus status;

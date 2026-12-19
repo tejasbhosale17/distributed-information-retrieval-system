@@ -9,8 +9,10 @@ processing, local multilingual embedding service, and Java vector index mapping
 are implemented. Phase 2 remains **in progress** because URL ingestion and
 distributed rate limiting are outstanding. Phase 3 remains **in progress**:
 job status updates, controlled v1-to-v2 alias migration, replay and
-reconciliation remain unimplemented. Query vectors are available, but semantic
-and hybrid search APIs are not implemented.
+reconciliation remain unimplemented. Phases 4 and 5 have working keyword,
+semantic and hybrid retrieval, including a verified live ingestion-to-search
+pipeline. Phase 5 remains **in progress** pending retrieval-quality evaluation
+and benchmark fixtures.
 
 ## Phase status
 
@@ -20,7 +22,7 @@ and hybrid search APIs are not implemented.
 | 2. Document ingestion | In progress | Requested ingestion scope implemented and tested; planned URL ingestion and distributed rate limiting remain unimplemented |
 | 3. Processing and indexing | In progress | Local embeddings and vector-aware v2 indexing implemented; migration, downstream job state and reconciliation remain outstanding |
 | 4. Keyword retrieval | In progress | Keyword API and educational algorithms implemented and verified; date-range and arbitrary JSON metadata filters are not supported by the current index mapping |
-| 5. Semantic and hybrid retrieval | In progress | Document/query embeddings and vector mapping available; semantic/hybrid search endpoints and quality evaluation remain outstanding |
+| 5. Semantic and hybrid retrieval | In progress | Semantic/hybrid APIs, RRF, scoped Redis cache and end-to-end pipeline verified; ground-truth quality evaluation remains outstanding |
 | 6. Control plane and reliability | Not started | No replay, reconciliation or control API |
 | 7. Optional RAG | Not started | Optional extension |
 | 8. Observability and deployment | Not started | No application dashboards or Kubernetes deployment |
@@ -109,8 +111,40 @@ and hybrid search APIs are not implemented.
   OpenSearch agreed on the four matching document order for the tested query.
   This small fixture is not a general ranking-equivalence or quality result.
 
+## Implemented semantic and hybrid retrieval
+
+- The authenticated search API exposes `KEYWORD`, `SEMANTIC`, and `HYBRID`
+  modes, plus dedicated routes. Semantic queries call the pinned local
+  embedding service and validate model/revision, dimension, finite vector
+  values and normalization before nested 384-D cosine ANN retrieval.
+- Hybrid runs bounded BM25 and ANN candidate retrieval and fuses document
+  ranks with configurable Reciprocal Rank Fusion. Both legs must succeed;
+  dependency failures are sanitized and retryable, and hybrid does not
+  silently degrade to keyword-only.
+- Redis caching is opt-in and fail-open. Keys include effective parameters,
+  model identity, OpenSearch origin/alias, explicit index generation, and
+  authenticated subject/authorities. Only successful non-empty results are
+  cached. TTL bounds ordinary update/delete staleness; alias changes require
+  coordinated operator-managed generation rotation.
+- Semantic and hybrid totals are candidate counts, not exact corpus-wide
+  counts. Candidate limits and alias filters can underfill pages. Filters
+  cover indexed fields only; per-document/tenant authorization is not
+  implemented.
+
 ## Validation results
 
+- Root Maven reactor `.\mvnw.cmd -B -ntp package`: **73 tests, 0 failures,
+  4 skipped** across retrieval algorithms, platform API, indexing and search.
+  The skipped cases are optional indexing tests; all executed tests passed.
+- Live `indexing-e2e` Testcontainers pipeline: **1 test passed, 0 skipped**.
+  It uploaded through the authenticated platform API, processed and indexed
+  real model vectors, verified keyword/semantic/hybrid retrieval and source
+  filtering, observed a Redis hybrid cache hit, then updated/deleted the
+  document and replayed a stale event without restoring obsolete search hits.
+  The test also verified both dead-letter topics remained empty.
+- Search-service coverage in the root reactor: **24 tests, 0 failures,
+  0 skipped**, including Redis integration, vector validation, embedding
+  timeout/failure handling, RRF and OpenSearch ANN integration.
 - Current document-worker suite: **35 passed, 1 skipped**. The skip is the
   authenticated Java-ingestion integration test, which requires an API URL and
   JWT not configured for this run.
@@ -125,9 +159,8 @@ and hybrid search APIs are not implemented.
   Peak process RSS was 812,796 kB, with about 600 MiB current Docker memory
   under the 2 GiB dev limit. This one-batch observation is not a sustained
   benchmark.
-- The Java indexer suite passed with **22 tests, 0 failures and 8 skipped**
-  (Docker/Testcontainers and external-endpoint cases were unavailable in that
-  run). A separate Java integration test against the running OpenSearch 2.19.1
+- The Java indexer suite passed with **22 tests, 0 failures and 4 skipped**
+  in the root reactor. A separate Java integration test against the running OpenSearch 2.19.1
   passed (**1 test, 0 skipped**) using an isolated temporary index; it verified
   atomic version/tombstone behavior and the 384-D nested vector mapping. The
   test removed its temporary index.
@@ -138,10 +171,10 @@ and hybrid search APIs are not implemented.
   persistent aliases still point to `documents-v1-000001`; no alias was
   changed. Kafka, PostgreSQL, MinIO, Redis and the document worker were not
   running during this embedding validation.
-- The full authenticated ingest → worker → index → search test passed in the
-  previous implementation phase before embeddings were added. It is not
-  evidence of this new event/artifact through a live full stack. No valid
-  platform JWT/API configuration was available for that end-to-end rerun.
+- The live semantic/hybrid pipeline uses a Testcontainers Redis and
+  Testcontainers PostgreSQL/Kafka/MinIO/OpenSearch, plus the real pinned-model
+  embedding service on host port 18081. The test-specific JWT decoder provides
+  authenticated test identities; it is not production authentication evidence.
 - Earlier ingestion validation passed 18 Java tests including Testcontainers
   PostgreSQL/Kafka/MinIO integration. The opt-in `IndexingPipelineTest` passed
   one complete authenticated keyword-ingestion pipeline before the vector
@@ -172,9 +205,9 @@ and hybrid search APIs are not implemented.
   document versions. The single-event relay retries indefinitely with bounded
   backoff; outbox age needs operational monitoring.
 - The worker does not update Java job status. Deletion hides search records
-  using a retained tombstone; it does not remove stored objects. Semantic and
-  hybrid search, operator replay and reconciliation remain unimplemented. Historical
-  completion events without artifact keys need reprocessing.
+  using a retained tombstone; it does not remove stored objects. Operator
+  replay and reconciliation remain unimplemented. Historical completion
+  events without artifact keys need reprocessing.
 - New Compose deployments provision the `atomic-document-v2` index. Existing
   persistent volumes may still have the older `documents-v1-000001` index and
   aliases. The v2 index can be created beside it, but a controlled reprocess,
@@ -192,6 +225,11 @@ and hybrid search APIs are not implemented.
   typed fields. Pagination uses from/size and is not snapshot-consistent across
   concurrent index updates. Results are single-tenant; `search.read` does not
   provide per-document authorization.
+- Semantic retrieval is approximate and candidate-limited. Semantic totals
+  count ANN candidates and hybrid totals count the candidate union, not the
+  corpus. Alias filters may underfill ANN candidate sets. Hybrid requires both
+  retrieval legs; embedding or OpenSearch failure returns a retryable error
+  rather than silently dropping a leg.
 - Known failed bulk items are retried individually. A request-level failure or
   malformed bulk response with unknown item outcomes retries the whole poll and
   can dead-letter the entire poll after exhaustion; operators must review and
@@ -199,8 +237,13 @@ and hybrid search APIs are not implemented.
 - The worker's document-byte limit also bounds serialized processed artifacts,
   so chunk overlap or JSON expansion may reject an otherwise valid raw file.
 - Embeddings use a 128-token maximum model sequence length; longer chunks are
-  truncated for vector generation. Semantic and hybrid search endpoints and
-  retrieval-quality benchmarking remain unimplemented.
+  truncated for vector generation. Retrieval-quality evaluation and search
+  performance benchmarks remain outstanding.
+- Search caching is disabled unless both Redis URI and explicit index
+  generation are configured. Redis failure bypasses cache. Updates and deletes
+  may remain stale until TTL expires; alias switches require coordinated
+  generation rotation. There is no automatic alias detection or immediate
+  document-level cache invalidation.
 - Idempotency records have no automatic expiry. JWT scopes grant access to all
   documents in this single-tenant deployment. Content extraction, malware
   scanning and production infrastructure hardening are not implemented.
@@ -276,3 +319,13 @@ requests, validation commands and operator recovery procedures.
   API after ingestion and indexing.
 - `ARCHITECTURE.md`, `IMPLEMENTATION_PLAN.md`, `docs/architecture/api-contracts.md`,
   `docs/architecture/opensearch-index.md`, and `PROJECT_STATUS.md`.
+
+## Files created or modified for semantic and hybrid search
+
+- `services/search-service/`: semantic embedding client and validation,
+  nested ANN queries, candidate execution, RRF fusion, Redis caching,
+  configuration, tests and API documentation.
+- `tests/indexing-e2e/`: authenticated live semantic/hybrid retrieval and Redis
+  cache-hit assertions; explicit search/indexer test configuration.
+- `ARCHITECTURE.md`, `IMPLEMENTATION_PLAN.md`, `PROJECT_STATUS.md`,
+  `docs/architecture/api-contracts.md` and `docs/architecture/opensearch-index.md`.
