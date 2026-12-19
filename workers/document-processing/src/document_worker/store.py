@@ -37,9 +37,12 @@ class PostgresStore:
         with psycopg.connect(self._conninfo) as connection:
             row = connection.execute(
                 """
-                SELECT object_storage_key, mime_type, language_hint, sha256
-                FROM document_versions
-                WHERE document_id = %s AND version = %s
+                SELECT v.object_storage_key, v.mime_type, v.language_hint, v.sha256,
+                       d.title, d.source, d.source_uri, v.metadata
+                FROM document_versions v
+                JOIN documents d ON d.id = v.document_id
+                WHERE v.document_id = %s AND v.version = %s
+                  AND d.current_version = v.version
                 """,
                 (document_id, document_version),
             ).fetchone()
@@ -50,6 +53,10 @@ class PostgresStore:
             "mime_type": row[1],
             "language_hint": row[2],
             "content_hash": row[3].strip(),
+            "title": row[4],
+            "source": row[5],
+            "sourceUri": row[6],
+            "metadata": row[7],
         }
 
     def duplicate_matches(

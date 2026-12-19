@@ -15,7 +15,7 @@
 | Topic | Partitions MVP | Key | Producer | Consumer | Semantics |
 |---|---:|---|---|---|---|
 | `document.ingestion.requested.v1` | 12 | `documentId` | platform outbox relay | document-worker | New/update/delete request |
-| `document.processing.completed.v1` | 12 | `documentId` | document-worker | platform-api observer/index reconciliation | Parsed/chunked metadata ready |
+| `document.processing.completed.v1` | 12 | `documentId` | document-worker | Java indexing service | Parsed chunks or delete operation ready |
 | `document.index.completed.v1` | 12 | `documentId` | document-worker | platform-api observer/control plane | OpenSearch state result |
 | `document.index.requested.v1` | 12 | `documentId` | control plane/reindex | document-worker | Explicit reindex/reconciliation request |
 | `document.deleted.v1` | 12 | `documentId` | document-worker/platform | reconciliation/observer | Logical deletion confirmed |
@@ -79,8 +79,22 @@ CloudEvents-style metadata may be adopted only with a documented schema registry
 
 ## Event: DocumentProcessingCompleted
 
+The worker-to-indexer handoff extends the original payload additively. For an
+UPSERT, `artifactKey` points into the configured S3-compatible documents bucket
+to a UTF-8 JSON artifact containing document ID, version, raw content hash,
+document metadata and chunk bodies. The object is written before the Kafka
+event is published. Kafka records contain no raw document text. The consumer
+validates identity, version and content hash against the envelope.
+
+The `DELETE` operation has no artifact and represents a versioned tombstone.
+Consumers that predate these additions cannot index the processed content; old
+completion records with no artifact cannot be reconstructed by the indexer
+alone and need reprocessing from their original ingestion event.
+
 ```json
 {
+  "operation": "UPSERT",
+  "artifactKey": "processed/<document-id>/<version>/<event-id>.json",
   "chunkCount": 12,
   "exactDuplicate": false,
   "nearDuplicateOf": null,

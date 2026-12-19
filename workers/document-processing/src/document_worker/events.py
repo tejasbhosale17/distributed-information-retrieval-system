@@ -90,8 +90,21 @@ class IngestionEvent:
         exact_duplicate: bool,
         near_duplicate_of: str | None,
         processing_duration_ms: int,
+        operation: str,
+        artifact_key: str | None = None,
     ) -> dict[str, Any]:
         output_id = uuid.uuid5(self.event_id, "DocumentProcessingCompleted")
+        payload = {
+            "chunkCount": len(chunk_ids),
+            "exactDuplicate": exact_duplicate,
+            "nearDuplicateOf": near_duplicate_of,
+            "language": language,
+            "chunkIds": chunk_ids,
+            "processingDurationMs": processing_duration_ms,
+            "operation": operation,
+        }
+        if artifact_key is not None:
+            payload["artifactKey"] = artifact_key
         return {
             "schemaVersion": "1.0",
             "eventId": str(output_id),
@@ -103,14 +116,7 @@ class IngestionEvent:
             "documentVersion": self.document_version,
             "contentHash": self.content_hash,
             "jobId": str(self.job_id),
-            "payload": {
-                "chunkCount": len(chunk_ids),
-                "exactDuplicate": exact_duplicate,
-                "nearDuplicateOf": near_duplicate_of,
-                "language": language,
-                "chunkIds": chunk_ids,
-                "processingDurationMs": processing_duration_ms,
-            },
+            "payload": payload,
         }
 
     def dead_letter_envelope(

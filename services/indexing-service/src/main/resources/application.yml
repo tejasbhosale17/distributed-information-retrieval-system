@@ -1,0 +1,35 @@
+spring:
+  application:
+    name: indexing-service
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    consumer:
+      group-id: ${INDEXER_CONSUMER_GROUP:indexing-service-v1}
+      enable-auto-commit: false
+      auto-offset-reset: earliest
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      max-poll-records: ${INDEXER_BATCH_SIZE:10}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      acks: all
+indexer:
+  topic: ${INDEXER_TOPIC:document.processing.completed.v1}
+  dead-letter-topic: ${INDEXER_DLT:document.index.dlq.v1}
+  retry-interval-ms: ${INDEXER_RETRY_INTERVAL_MS:1000}
+  retry-attempts: ${INDEXER_RETRY_ATTEMPTS:3}
+  opensearch-url: ${OPENSEARCH_URL:http://localhost:9200}
+  opensearch-username: ${OPENSEARCH_USERNAME:}
+  opensearch-password: ${OPENSEARCH_PASSWORD:}
+  index: ${INDEXER_INDEX:documents-indexer-v1}
+  read-alias: ${INDEXER_READ_ALIAS:documents-read}
+  write-alias: ${INDEXER_WRITE_ALIAS:documents-write}
+  s3-endpoint: ${S3_ENDPOINT:http://localhost:9000}
+  s3-region: ${S3_REGION:us-east-1}
+  s3-bucket: ${DOCUMENTS_BUCKET:documents}
+  s3-access-key: ${S3_ACCESS_KEY}
+  s3-secret-key: ${S3_SECRET_KEY}
+  max-artifact-bytes: ${INDEXER_MAX_ARTIFACT_BYTES:26214400}
+  max-chunks: ${INDEXER_MAX_CHUNKS:10000}
+  max-content-chars: ${INDEXER_MAX_CONTENT_CHARS:26214400}

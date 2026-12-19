@@ -14,8 +14,9 @@ HTML script/style content; normalizes Unicode and whitespace; tokenizes text;
 identifies language with a deterministic `langdetect` seed; chunks into
 overlapping token windows; validates the downloaded bytes against the supplied
 SHA-256; and performs exact duplicate and 64-bit SimHash near-duplicate checks.
-It does not generate vector embeddings, write processed chunk content, or
-index OpenSearch records.
+It writes processed chunk content and document metadata to a bounded JSON
+artifact in the configured object-storage bucket. It does not generate vector
+embeddings or index OpenSearch records itself.
 
 ## Runtime and recovery behavior
 
@@ -57,20 +58,23 @@ records to `document.processing.retry.v1`; an uncommitted failed record blocks
 its assigned partition while retries run. A separate delayed retry scheduler is
 future work.
 
-## Current contract boundaries
+## Indexing handoff
 
-The documented completed-event payload provides `chunkCount`, duplicate
-indicators, language, chunk IDs and processing duration. Chunk text is not
-stored or sent because that field is absent from the existing event schema;
-OpenSearch indexing therefore remains incomplete until the event contract is
-extended and approved. Embedding fields are omitted because vector embeddings
-are explicitly out of scope.
+The completed-event payload retains its original fields and adds `operation`
+and, for UPSERT, `artifactKey`. The artifact is stored before event publication
+at `processed/{documentId}/{version}/{ingestionEventId}.json`. It contains
+document identity, version, raw content hash, metadata, detected language and
+the ordered chunks with IDs and text. Chunk text is formed by joining the
+normalized tokens with spaces. DELETE produces a completion event with no
+artifact and an empty chunk list. The Kafka key remains the document ID.
 
-Java ingestion supports `DELETE`, and the Kafka topic catalog includes
-`document.deleted.v1`, but the repository does not define the deletion event
-payload. To avoid inventing a contract, a delete request is sent to the
-processing DLT with `DELETE_OUTPUT_CONTRACT_UNDEFINED`; it is not silently
-acknowledged as successfully processed.
+Artifact writes are idempotent on source event ID; retries after an ambiguous
+publish can produce the same completion event again. The worker's configured
+document byte limit also bounds the encoded artifact, so chunk overlap or JSON
+encoding can make an otherwise acceptable raw document exceed that limit.
+Such events are sent to the processing DLT after the applicable retry policy.
+Embedding fields remain out of scope. Existing historical completion events
+without artifact references require reprocessing before they can be indexed.
 
 ## Local run
 

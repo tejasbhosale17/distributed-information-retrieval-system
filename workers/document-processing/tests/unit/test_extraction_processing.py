@@ -111,6 +111,18 @@ def test_process_document_rejects_mismatched_object_hash():
         raise AssertionError("Mismatched content hash must be rejected")
 
 
+def test_overlapping_windows_are_bounded_before_materializing():
+    content = b"a " * 100
+    event = IngestionEvent.from_bytes(build_ingestion_record(content).value)
+    with pytest.raises(WorkerError) as raised:
+        process_document(
+            event, content, max_pdf_pages=100, max_extracted_chars=10000,
+            max_tokens_per_document=1000, chunk_tokens=50, chunk_overlap_tokens=49,
+            max_processed_bytes=500,
+        )
+    assert raised.value.code == "PROCESSED_SIZE_LIMIT"
+
+
 def test_input_event_requires_supported_envelope_and_version():
     record = build_ingestion_record(b"content")
     envelope = json.loads(record.value)

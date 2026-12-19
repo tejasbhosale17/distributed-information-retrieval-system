@@ -3,12 +3,14 @@ import hashlib
 import uuid
 from unittest.mock import Mock
 
+import pytest
 from botocore.exceptions import ClientError
 from document_worker.errors import WorkerError
 from document_worker.events import IngestionEvent
 from document_worker.init_bucket import ensure_bucket
 from document_worker.pipeline import handle_record
 from document_worker.processing import compute_simhash, tokenize
+from document_worker.storage import S3DocumentStorage
 from document_worker.store import InMemoryStore
 
 from conftest import build_ingestion_record
@@ -34,12 +36,18 @@ class FakeStorage:
     def __init__(self, content):
         self.content = content
         self.calls = []
+        self.objects = {}
+        self.writes = []
 
     def get(self, object_key):
         self.calls.append(object_key)
         if isinstance(self.content, Exception):
             raise self.content
         return self.content
+
+    def put(self, object_key, content):
+        self.writes.append((object_key, content))
+        self.objects[object_key] = content
 
 
 async def no_wait(_seconds):
@@ -182,6 +190,10 @@ async def test_reindex_uses_canonical_object_when_payload_omits_storage_fields(
         "mime_type": "text/plain",
         "language_hint": "en",
         "content_hash": hashlib.sha256(content).hexdigest(),
+        "title": "Test document",
+        "source": "tests",
+        "sourceUri": None,
+        "metadata": {},
     }
     producer = FakeProducer()
     consumer = FakeConsumer()
@@ -303,3 +315,225 @@ async def test_offset_is_not_committed_when_output_publish_fails(worker_settings
     else:
         raise AssertionError("An output broker failure must be surfaced")
     assert consumer.commits == []
+
+
+async def test_artifact_contains_stable_ordered_chunks_and_original_metadata(worker_settings):
+    content = b"Alpha beta gamma delta epsilon zeta eta."
+    record = build_ingestion_record(content, document_version=7)
+    record.envelope["payload"]["metadata"] = {"category": "distributed", "year": 2026}
+    record.envelope["payload"]["sourceUri"] = "https://example.test/doc"
+    record.value = json.dumps(record.envelope).encode()
+    storage = FakeStorage(content)
+    producer = FakeProducer()
+
+    for _ in range(2):
+        await handle_record(
+            record, producer=producer, consumer=FakeConsumer(), storage=storage,
+            store=InMemoryStore({str(record.document_id): 7}),
+            settings=worker_settings, sleep=no_wait,
+        )
+    payload = json.loads(producer.messages[0][1]["value"])["payload"]
+    key = f"processed/{record.document_id}/7/{record.envelope['eventId']}.json"
+    assert payload["operation"] == "UPSERT"
+    assert payload["artifactKey"] == key
+    assert len(storage.objects) == 1
+    assert storage.writes[0] == storage.writes[1]
+    artifact = json.loads(storage.objects[key])
+    assert artifact["documentId"] == str(record.document_id)
+    assert artifact["documentVersion"] == 7
+    assert artifact["contentHash"] == hashlib.sha256(content).hexdigest()
+    assert artifact["title"] == "Test document"
+    assert artifact["source"] == "tests"
+    assert artifact["sourceUri"] == "https://example.test/doc"
+    assert artifact["mimeType"] == "text/plain"
+    assert artifact["metadata"] == {"category": "distributed", "year": 2026}
+    assert artifact["language"] == payload["language"]
+    assert [chunk["content"] for chunk in artifact["chunks"]] == [
+        "alpha beta gamma delta epsilon", "epsilon zeta eta .",
+    ]
+    assert [chunk["chunkIndex"] for chunk in artifact["chunks"]] == [0, 1]
+    assert [chunk["chunkId"] for chunk in artifact["chunks"]] == payload["chunkIds"]
+    assert payload["chunkIds"] == [
+        str(uuid.uuid5(record.document_id, "7:0")),
+        str(uuid.uuid5(record.document_id, "7:1")),
+    ]
+    assert b"alpha beta" not in producer.messages[0][1]["value"]
+    assert json.loads(producer.messages[1][1]["value"])["payload"]["artifactKey"] == key
+
+
+async def test_delete_publishes_tombstone_without_storage_and_is_idempotent(worker_settings):
+    record = build_ingestion_record(b"old", operation="DELETE")
+    store = InMemoryStore({str(record.document_id): 1})
+    storage = FakeStorage(RuntimeError("must not read"))
+    producer, consumer = FakeProducer(), FakeConsumer()
+    for _ in range(2):
+        await handle_record(
+            record, producer=producer, consumer=consumer, storage=storage,
+            store=store, settings=worker_settings, sleep=no_wait,
+        )
+    assert len(producer.messages) == 1
+    payload = json.loads(producer.messages[0][1]["value"])["payload"]
+    assert payload["operation"] == "DELETE"
+    assert payload["chunkCount"] == 0
+    assert payload["chunkIds"] == []
+    assert "artifactKey" not in payload
+    assert not storage.calls and not storage.objects
+    assert len(consumer.commits) == 2
+    assert store.fingerprints == []
+
+
+async def test_storage_and_completion_precede_receipt_and_commit(worker_settings):
+    calls = []
+
+    class OrderedStorage(FakeStorage):
+        def put(self, object_key, content):
+            super().put(object_key, content)
+            calls.append("stored")
+
+    class OrderedProducer(FakeProducer):
+        async def send_and_wait(self, topic, **kwargs):
+            calls.append("published")
+            await super().send_and_wait(topic, **kwargs)
+
+    class OrderedStore(InMemoryStore):
+        def record(self, *args, **kwargs):
+            calls.append("receipt")
+            super().record(*args, **kwargs)
+
+    class OrderedConsumer(FakeConsumer):
+        async def commit(self, offsets):
+            calls.append("commit")
+            await super().commit(offsets)
+
+    content = b"Ordered completion steps"
+    record = build_ingestion_record(content)
+    await handle_record(
+        record, producer=OrderedProducer(), consumer=OrderedConsumer(),
+        storage=OrderedStorage(content), store=OrderedStore({str(record.document_id): 1}),
+        settings=worker_settings, sleep=no_wait,
+    )
+    assert calls == ["stored", "published", "receipt", "commit"]
+
+
+async def test_artifact_storage_failure_retries_then_dead_letters(worker_settings):
+    class FailedStorage(FakeStorage):
+        def __init__(self, content):
+            super().__init__(content)
+            self.writes = 0
+
+        def put(self, object_key, content):
+            self.writes += 1
+            raise WorkerError(
+                "ARTIFACT_STORAGE", "OBJECT_STORAGE_UNAVAILABLE",
+                "Processed document storage failed", retryable=True,
+            )
+
+    content = b"Data to persist before output"
+    record = build_ingestion_record(content)
+    storage = FailedStorage(content)
+    producer, consumer = FakeProducer(), FakeConsumer()
+    settings = worker_settings.__class__(**{**worker_settings.__dict__, "max_attempts": 2})
+    await handle_record(
+        record, producer=producer, consumer=consumer, storage=storage,
+        store=InMemoryStore({str(record.document_id): 1}), settings=settings, sleep=no_wait,
+    )
+    assert storage.writes == 2
+    assert [topic for topic, _ in producer.messages] == [settings.dead_letter_topic]
+    assert json.loads(producer.messages[0][1]["value"])["failure"]["code"] == "OBJECT_STORAGE_UNAVAILABLE"
+    assert len(consumer.commits) == 1
+
+
+@pytest.mark.parametrize("field", ["title", "source", "metadata", "sourceUri"])
+async def test_missing_index_metadata_is_explicit_failure(worker_settings, field):
+    record = build_ingestion_record(b"content")
+    del record.envelope["payload"][field]
+    record.value = json.dumps(record.envelope).encode()
+    producer = FakeProducer()
+    storage = FakeStorage(b"content")
+    await handle_record(
+        record, producer=producer, consumer=FakeConsumer(), storage=storage,
+        store=InMemoryStore({str(record.document_id): 1}),
+        settings=worker_settings, sleep=no_wait,
+    )
+    assert [topic for topic, _ in producer.messages] == [worker_settings.dead_letter_topic]
+    assert json.loads(producer.messages[0][1]["value"])["failure"]["code"] == "MISSING_INDEX_METADATA"
+    assert not storage.calls and not storage.objects
+
+
+async def test_artifact_size_limit_prevents_completion(worker_settings):
+    content = b"short content"
+    record = build_ingestion_record(content)
+    record.envelope["payload"]["metadata"] = {"large": "x" * 1000}
+    record.value = json.dumps(record.envelope).encode()
+    settings = worker_settings.__class__(**{**worker_settings.__dict__, "max_document_bytes": 512})
+    producer, storage = FakeProducer(), FakeStorage(content)
+    await handle_record(
+        record, producer=producer, consumer=FakeConsumer(), storage=storage,
+        store=InMemoryStore({str(record.document_id): 1}), settings=settings, sleep=no_wait,
+    )
+    assert [topic for topic, _ in producer.messages] == [settings.dead_letter_topic]
+    assert json.loads(producer.messages[0][1]["value"])["failure"]["code"] == "PROCESSED_SIZE_LIMIT"
+    assert not storage.objects
+
+
+def test_s3_put_uses_bucket_and_converts_client_errors():
+    client = Mock()
+    storage = S3DocumentStorage(client, "documents", 100)
+    storage.put("processed/key.json", b"{}")
+    client.put_object.assert_called_once_with(
+        Bucket="documents", Key="processed/key.json", Body=b"{}",
+        ContentType="application/json",
+    )
+    client.put_object.side_effect = ClientError(
+        {"Error": {"Code": "AccessDenied", "Message": "sensitive"}}, "PutObject"
+    )
+    with pytest.raises(WorkerError) as raised:
+        storage.put("processed/key.json", b"{}")
+    assert raised.value.retryable
+    assert raised.value.code == "OBJECT_STORAGE_UNAVAILABLE"
+    assert "sensitive" not in str(raised.value)
+
+
+async def test_reindex_recovers_missing_metadata_from_canonical_version(worker_settings):
+    content = b"Canonical reindex metadata."
+    record = build_ingestion_record(content, operation="REINDEX")
+    for field in ("title", "source", "sourceUri", "metadata", "mimeType", "objectStorageKey"):
+        del record.envelope["payload"][field]
+    record.value = json.dumps(record.envelope).encode()
+    store = InMemoryStore({str(record.document_id): 1})
+    store.version_sources[(str(record.document_id), 1)] = {
+        "object_storage_key": "raw/canonical", "mime_type": "text/plain",
+        "language_hint": "en", "content_hash": hashlib.sha256(content).hexdigest(),
+        "title": "Canonical", "source": "repository", "sourceUri": None,
+        "metadata": {"owner": "example"},
+    }
+    storage, producer = FakeStorage(content), FakeProducer()
+    await handle_record(
+        record, producer=producer, consumer=FakeConsumer(), storage=storage,
+        store=store, settings=worker_settings, sleep=no_wait,
+    )
+    artifact = json.loads(next(iter(storage.objects.values())))
+    assert artifact["title"] == "Canonical"
+    assert artifact["metadata"] == {"owner": "example"}
+    assert artifact["mimeType"] == "text/plain"
+    assert json.loads(producer.messages[0][1]["value"])["payload"]["operation"] == "UPSERT"
+
+
+async def test_reindex_rejects_conflicting_canonical_metadata(worker_settings):
+    content = b"Canonical reindex metadata."
+    record = build_ingestion_record(content, operation="REINDEX")
+    store = InMemoryStore({str(record.document_id): 1})
+    store.version_sources[(str(record.document_id), 1)] = {
+        "object_storage_key": record.envelope["payload"]["objectStorageKey"],
+        "mime_type": "text/plain", "language_hint": "en",
+        "content_hash": hashlib.sha256(content).hexdigest(),
+        "title": "Different title", "source": "tests", "sourceUri": None, "metadata": {},
+    }
+    storage, producer = FakeStorage(content), FakeProducer()
+    await handle_record(
+        record, producer=producer, consumer=FakeConsumer(), storage=storage,
+        store=store, settings=worker_settings, sleep=no_wait,
+    )
+    assert [topic for topic, _ in producer.messages] == [worker_settings.dead_letter_topic]
+    assert json.loads(producer.messages[0][1]["value"])["failure"]["code"] == "REINDEX_METADATA_MISMATCH"
+    assert not storage.calls and not storage.objects

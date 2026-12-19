@@ -87,16 +87,25 @@ async def handle_record(
                 )
 
             if event.operation == "DELETE":
-                raise WorkerError(
-                    "EVENT_VALIDATION",
-                    "DELETE_OUTPUT_CONTRACT_UNDEFINED",
-                    "Delete event output schema is not defined in the Kafka contract",
+                output = event.completed_envelope(
+                    chunk_ids=[], language="und", exact_duplicate=False,
+                    near_duplicate_of=None, processing_duration_ms=0,
+                    operation="DELETE",
                 )
+                await producer.send_and_wait(
+                    settings.output_topic,
+                    key=str(event.document_id).encode("utf-8"),
+                    value=json.dumps(output, separators=(",", ":"), ensure_ascii=False).encode("utf-8"),
+                )
+                await asyncio.to_thread(
+                    store.record, settings.consumer_group, event, "COMPLETED"
+                )
+                await _commit(record, consumer)
+                return
 
             processing_event = event
-            if event.operation == "REINDEX" and (
-                event.object_storage_key is None or event.mime_type is None
-            ):
+            payload = dict(event.original_envelope["payload"])
+            if event.operation == "REINDEX":
                 version_source = await asyncio.to_thread(
                     store.version_source,
                     event.document_id,
@@ -109,13 +118,29 @@ async def handle_record(
                         "Canonical document version is not available for reindex",
                         retryable=True,
                     )
+                for payload_key, source_key in (
+                    ("objectStorageKey", "object_storage_key"),
+                    ("mimeType", "mime_type"),
+                    ("languageHint", "language_hint"),
+                    ("title", "title"), ("source", "source"),
+                    ("sourceUri", "sourceUri"), ("metadata", "metadata"),
+                ):
+                    if source_key not in version_source:
+                        raise WorkerError(
+                            "VERSION_CHECK", "MISSING_INDEX_METADATA",
+                            "Canonical document metadata is incomplete",
+                        )
+                    if payload_key in payload and payload[payload_key] != version_source[source_key]:
+                        raise WorkerError(
+                            "VERSION_CHECK", "REINDEX_METADATA_MISMATCH",
+                            "Reindex event does not match canonical document metadata",
+                        )
+                    payload[payload_key] = version_source[source_key]
                 processing_event = replace(
                     event,
-                    object_storage_key=event.object_storage_key
-                    or version_source["object_storage_key"],
-                    mime_type=event.mime_type or version_source["mime_type"],
-                    language_hint=event.language_hint
-                    or version_source["language_hint"],
+                    object_storage_key=version_source["object_storage_key"],
+                    mime_type=version_source["mime_type"],
+                    language_hint=version_source["language_hint"],
                 )
                 if processing_event.content_hash != version_source["content_hash"]:
                     raise WorkerError(
@@ -132,6 +157,25 @@ async def handle_record(
                     "MISSING_OBJECT_REFERENCE",
                     "Document event does not identify a stored object and media type",
                 )
+            for key in ("title", "source"):
+                if not isinstance(payload.get(key), str) or not payload[key].strip():
+                    raise WorkerError(
+                        "EVENT_VALIDATION", "MISSING_INDEX_METADATA",
+                        f"Document event requires a non-empty {key}",
+                    )
+            if "metadata" not in payload or not isinstance(payload["metadata"], dict):
+                raise WorkerError(
+                    "EVENT_VALIDATION", "MISSING_INDEX_METADATA",
+                    "Document event requires a metadata object",
+                )
+            if "sourceUri" not in payload or (
+                payload["sourceUri"] is not None
+                and not isinstance(payload["sourceUri"], str)
+            ):
+                raise WorkerError(
+                    "EVENT_VALIDATION", "MISSING_INDEX_METADATA",
+                    "Document event requires a string or null sourceUri",
+                )
 
             started_at = time.monotonic()
             raw_document = await asyncio.to_thread(
@@ -146,7 +190,41 @@ async def handle_record(
                 max_tokens_per_document=settings.max_tokens_per_document,
                 chunk_tokens=settings.chunk_tokens,
                 chunk_overlap_tokens=settings.chunk_overlap_tokens,
+                max_processed_bytes=settings.max_document_bytes,
             )
+            artifact_key = (
+                f"processed/{event.document_id}/{event.document_version}/{event.event_id}.json"
+            )
+            artifact = {
+                "documentId": str(event.document_id),
+                "documentVersion": event.document_version,
+                "contentHash": event.content_hash,
+                "title": payload["title"],
+                "source": payload["source"],
+                "sourceUri": payload["sourceUri"],
+                "mimeType": processing_event.mime_type,
+                "metadata": payload["metadata"],
+                "language": processed.language,
+                "chunks": [
+                    {"chunkId": chunk_id, "chunkIndex": index, "content": content}
+                    for index, (chunk_id, content) in enumerate(
+                        zip(processed.chunk_ids, processed.chunk_contents)
+                    )
+                ],
+            }
+            encoded = bytearray()
+            encoder = json.JSONEncoder(
+                ensure_ascii=False, separators=(",", ":"), sort_keys=True,
+                allow_nan=False,
+            )
+            for part in encoder.iterencode(artifact):
+                encoded.extend(part.encode("utf-8"))
+                if len(encoded) > settings.max_document_bytes:
+                    raise WorkerError(
+                        "PROCESSING", "PROCESSED_SIZE_LIMIT",
+                        "Processed document exceeds the configured size limit",
+                    )
+            await asyncio.to_thread(storage.put, artifact_key, bytes(encoded))
             exact_duplicate, near_duplicate_of = await asyncio.to_thread(
                 store.duplicate_matches, event, processed.simhash
             )
@@ -157,6 +235,8 @@ async def handle_record(
                 exact_duplicate=exact_duplicate,
                 near_duplicate_of=near_duplicate_of,
                 processing_duration_ms=duration_ms,
+                operation="UPSERT",
+                artifact_key=artifact_key,
             )
             await producer.send_and_wait(
                 settings.output_topic,
@@ -312,5 +392,3 @@ async def _commit(record: Any, consumer: Any) -> None:
 def _retry_delay(attempt: int) -> float:
     ceiling = _RETRY_DELAYS_SECONDS[min(attempt - 1, len(_RETRY_DELAYS_SECONDS) - 1)]
     return random.uniform(ceiling * 0.5, ceiling)
-
-

@@ -1,6 +1,6 @@
 # ADR 0001: MVP Service Boundaries
 
-- Status: Accepted
+- Status: Partially superseded by ADR 0005 and the requested Java indexing service
 - Date: 2026-12-18
 
 ## Context
@@ -9,12 +9,16 @@ The specification requests six logical capabilities and asynchronous infrastruct
 
 ## Decision
 
-Use four deployables:
+The original decision used four deployables:
 
 1. Java `platform-api` combines ingestion and control-plane modules.
 2. Java `search-api` owns retrieval/ranking.
 3. Python `document-worker` combines parsing, processing and indexing stages.
 4. Python `rag-api` is optional and disabled in MVP.
+
+The subsequent indexing phase explicitly separates Java indexing from Python
+document processing. `indexing-service` is therefore an additional deployable;
+the Python worker no longer owns OpenSearch writes.
 
 The Java standalone retrieval library remains Maven-library only.
 

@@ -1,23 +1,23 @@
 # Project Status
 
-Last updated: 2026-12-18
+Last updated: 2026-12-19
 
 ## Current phase
 
 The Java ingestion service and local infrastructure foundation are implemented.
-The Python document-processing worker is implemented and unit-tested, and the
-local Compose services are running. Phase 2 remains **in progress** because URL
-ingestion and distributed rate limiting are outstanding. Phase 3 remains
-**in progress**: processing is implemented, but indexing and the live
-Java-ingestion-to-processed-event path are not yet verified.
+The Python document-processing worker and Java indexing service are implemented.
+Phase 2 remains **in progress** because URL ingestion and distributed rate
+limiting are outstanding. Phase 3 remains **in progress**: ingestion job state
+is not updated by downstream consumers, and replay and reconciliation remain
+unimplemented.
 
 ## Phase status
 
 | Phase | Status | Notes |
 |---|---|---|
-| 1. Architecture and foundation | Complete | Dev stack started; service health and OpenSearch initialization verified |
+| 1. Architecture and foundation | Complete | Dev stack health and OpenSearch initialization previously verified |
 | 2. Document ingestion | In progress | Requested ingestion scope implemented and tested; planned URL ingestion and distributed rate limiting remain unimplemented |
-| 3. Processing and indexing | In progress | Python worker and processing pipeline implemented; OpenSearch document/chunk indexing remains unimplemented |
+| 3. Processing and indexing | In progress | Processing and version-safe indexing implemented; downstream job state and reconciliation remain outstanding |
 | 4. Keyword retrieval | Not started | No search implementation |
 | 5. Semantic and hybrid retrieval | Not started | No embeddings or hybrid search |
 | 6. Control plane and reliability | Not started | No replay, reconciliation or control API |
@@ -55,14 +55,44 @@ Java-ingestion-to-processed-event path are not yet verified.
 - Flyway V2 adds durable worker receipts and fingerprints. The Java service
   must start and apply migrations before the worker can persist processing
   state.
-- The worker does not create embeddings, persist chunk text, index into
-  OpenSearch, or update Java job statuses. Delete events go to the DLT because
-  no deletion-processing payload is defined by the current event contract.
+- The worker persists bounded processed artifacts containing document metadata
+  and chunk text in S3, and publishes their keys in completion events. Deletes
+  produce completion events without artifacts. It does not create embeddings
+  or update Java ingestion job statuses.
+
+## Implemented indexing
+
+- The Java indexer consumes processing completions and writes BM25-searchable
+  root documents with nested chunks through the OpenSearch bulk API. A single
+  atomic replacement removes obsolete chunks.
+- Strict external document versions prevent older or equal-version updates
+  overwriting newer ones; the first successful write for a version wins.
+  Deletes produce persistent versioned tombstones filtered by the read alias.
+  Delivery is at least once; retry and confirmed dead-letter publication are
+  required before offsets advance.
+- Existing incompatible aliases are not automatically repointed. See
+  `services/indexing-service/README.md` and ADR 0005 for configuration,
+  migration constraints, duplicate-event assumptions and recovery.
 
 ## Validation results
 
+- Current Java reactor `.\mvnw.cmd -B -ntp package` passed: platform API
+  **18 passed**, indexing service **18 passed and 4 skipped**. The four skipped
+  tests are alternatives requiring externally supplied disposable endpoints;
+  the corresponding Kafka and OpenSearch Testcontainers tests ran and passed.
+  The run used `JAVA_TOOL_OPTIONS=-Dapi.version=1.44` and the cached MinIO
+  image digest below.
+- Current Python worker unit suite:
+  `workers\document-processing\.venv\Scripts\python.exe -m pytest workers\document-processing\tests\unit -q`
+  passed **30 tests**.
+- The opt-in `indexing-e2e` reactor profile passed `clean package` with the
+  real pipeline test: **1 passed, 0 skipped**. It used the Docker API and
+  MinIO overrides above and `PYTHON_EXECUTABLE` pointing to the worker virtual
+  environment. A profile run without cleaning after the regular build failed
+  because the previously repackaged service jar was not a normal dependency;
+  the documented command now includes `clean`.
 - `mvnw.cmd -B -ntp package` passed with **18 tests**, 0 failures, 0 errors
-  and 0 skipped: 5 service unit tests, 4 web/security tests and 9
+  and 0 skipped in the previous ingestion phase: 5 service unit tests, 4 web/security tests and 9
   Testcontainers integration tests.
 - The integration tests exercised PostgreSQL 16.6, Kafka Confluent 7.8.0 and
   the locally cached MinIO image
@@ -77,7 +107,8 @@ Java-ingestion-to-processed-event path are not yet verified.
   integration test was skipped because `KAFKA_BOOTSTRAP_SERVERS`,
   `PLATFORM_API_URL` and `PLATFORM_API_TOKEN` were not configured.
 - Development and benchmark Compose configurations both passed
-  `docker compose ... config --quiet`. The dev stack is running: PostgreSQL,
+  `docker compose ... config --quiet` during the previous phase. At that time
+  the dev stack was running: PostgreSQL,
   Kafka, MinIO, Redis and OpenSearch report healthy; the worker joined
   `document-worker-v1`. Kafka topics were created, the MinIO bucket initializer
   exited 0, and OpenSearch's template, initial index and read/write aliases
@@ -86,10 +117,11 @@ Java-ingestion-to-processed-event path are not yet verified.
 - OpenSearch 2.19.1 rejected the Elasticsearch-only `flattened` mapping type.
   The metadata mapping now uses OpenSearch's `flat_object`; the initializer
   exits 0 and the installed template reports that type.
-- The Java API → worker → processed-event end-to-end path was **not run**:
-  no local JWT issuer/token or configured platform API was available. The
-  worker is running but idle; its V2 state tables must be applied by starting
-  the Java service before processing can be verified.
+- The isolated end-to-end test exercises authenticated Java upload, Kafka,
+  Python processing, OpenSearch keyword search, shortened update, stale-event
+  replay and deletion with real dependencies. See `tests/indexing-e2e/README.md`
+  for the environment and command. It does not cover crashes or concurrent
+  writers.
 - The Compose MinIO image uses the locally verified
   `minio/minio@sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e`
   digest (`RELEASE.2025-09-07T16-13-09Z`). Registry availability was not
@@ -111,11 +143,25 @@ Java-ingestion-to-processed-event path are not yet verified.
   out-of-version-order records. Future consumers must deduplicate and enforce
   document versions. The single-event relay retries indefinitely with bounded
   backoff; outbox age needs operational monitoring.
-- Worker processing emits the contract-defined completion event, but does not
-  persist chunk content or index documents in OpenSearch. The worker does not
-  update Java job status; deletion creates a logical tombstone but does not
-  yet remove objects or search records. Search, replay and reconciliation
-  remain unimplemented.
+- The worker does not update Java job status. Deletion hides search records
+  using a retained tombstone; it does not remove stored objects. Search API,
+  operator replay and reconciliation remain unimplemented. Historical
+  completion events without artifact keys need reprocessing.
+- The local Compose initializer provisions the old flat-chunk index, which is
+  incompatible with the new indexer. Use a fresh index and alias names or an
+  explicit controlled migration; never silently repoint existing aliases.
+  Alias filters do not protect direct OpenSearch GET-by-ID calls.
+- Non-loopback OpenSearch connections require HTTPS and credentials, so the
+  existing insecure Compose endpoint needs a secure proxy or a separate
+  loopback-accessible local setup. Arbitrary metadata is stored but not indexed
+  for search filtering. Same-version conflicting events are first-write-wins;
+  changed processing output requires a new version or index generation.
+- Known failed bulk items are retried individually. A request-level failure or
+  malformed bulk response with unknown item outcomes retries the whole poll and
+  can dead-letter the entire poll after exhaustion; operators must review and
+  replay its DLT records.
+- The worker's document-byte limit also bounds serialized processed artifacts,
+  so chunk overlap or JSON expansion may reject an otherwise valid raw file.
 - Idempotency records have no automatic expiry. JWT scopes grant access to all
   documents in this single-tenant deployment. Content extraction, malware
   scanning and production infrastructure hardening are not implemented.
@@ -148,3 +194,17 @@ Java-ingestion-to-processed-event path are not yet verified.
 
 See `docs/infrastructure/ingestion-service.md` for configuration, example
 requests, validation commands and operator recovery procedures.
+
+## Files created or modified for indexing
+
+- `pom.xml`; `services/indexing-service/` (service, configuration, README and
+  JUnit/Testcontainers tests); `tests/indexing-e2e/` (pipeline test and README).
+- `workers/document-processing/src/document_worker/`: `events.py`,
+  `pipeline.py`, `processing.py`, `storage.py`, `store.py`; unit tests in
+  `workers/document-processing/tests/unit/`.
+- `ARCHITECTURE.md`, `PROJECT_STATUS.md`, `docs/architecture/kafka-topics.md`,
+  `docs/architecture/mermaid.md`, `docs/architecture/opensearch-index.md`,
+  `docs/decisions/0001-mvp-service-boundaries.md`,
+  `docs/decisions/0005-atomic-document-indexing.md`,
+  `docs/infrastructure/document-worker.md` and
+  `docs/infrastructure/ingestion-service.md`.

@@ -1,5 +1,12 @@
 # OpenSearch Index Design
 
+**Indexing generation change:** ADR 0005 replaces the original flat
+chunk-per-document layout shown below with a root document containing nested
+chunks. The original mapping is retained here as a historical design; it is
+not compatible with the new indexer. A new physical index and controlled alias
+transition are required. The implementation's versioned mapping is the
+authoritative definition for the new generation.
+
 ## Aliases and index generations
 
 MVP creates a versioned physical index per reindex generation, for example `documents-v20261218-0001`, and aliases:
@@ -9,11 +16,11 @@ MVP creates a versioned physical index per reindex generation, for example `docu
 
 Updates require alias atomic update. Reindex writes to a new physical index and switches `documents-read` only after validation. Deletion and reconciliation work against `documents-write` and verify aliases.
 
-## Logical chunk document
+## Historical logical chunk document
 
 OpenSearch stores chunk records as the searchable unit. Canonical document metadata is duplicated into each chunk for filtering and result presentation.
 
-## Index mapping
+## Historical index mapping
 
 ```json
 {
@@ -53,7 +60,7 @@ OpenSearch stores chunk records as the searchable unit. Canonical document metad
 
 MVP dimension is 384 for `sentence-transformers/all-MiniLM-L6-v2` as the default. Changing model dimension or HNSW engine requires a new index generation and mapping version. OpenSearch 2.19 calls its mapping type `flat_object` (introduced in 2.7); Elasticsearch's `flattened` type is not accepted by OpenSearch. See the [OpenSearch 2.19 flat object documentation](https://docs.opensearch.org/2.19/field-types/supported-field-types/flat-object/).
 
-## Query behaviors
+## Planned query behaviors
 
 ### Keyword
 
@@ -81,24 +88,19 @@ MVP dimension is 384 for `sentence-transformers/all-MiniLM-L6-v2` as the default
 - `rrfK`, candidate sizes and final page size are validated and included in explain output.
 - Initial snippet comes from the highest-scoring chunk containing matched text or the highest semantic chunk.
 
-## Document version validation
+## Historical document version proposal
 
-OpenSearch `_id` is `documentId:chunkId` or `documentId:chunkIndex`. Before indexing each chunk:
+The previously proposed read-then-compare on individual chunks is not safe
+against concurrent writers or partial bulk failures. Do not implement that
+algorithm. The new design uses one root document per `documentId`, an atomic
+external-versioned replacement of its entire nested chunk collection, and a
+versioned tombstone that survives deletion. See ADR 0005.
 
-1. read `_source.documentVersion` if existing,
-2. compare against event version,
-3. ignore event if event version is lower,
-4. for equal version, use deterministic `_id` and update idempotently,
-5. for higher version, bulk update.
+## Historical bulk indexing proposal
 
-Deletes remove chunks for `documentId` unless a newer version exists. A bulk delete-by-query is guarded by `documentId` and `documentVersion` if only a stale snapshot is removed.
-
-## Bulk indexing
-
-- Configurable batch size default 500 chunks, 5 MiB target, 100ms/operation timeout.
-- `refresh=false` during bulk batch and normal configured refresh policy afterward.
-- Partial failures are returned item-by-item and recorded; no global `COMPLETED` state until all chunks for the version succeed.
-- Retrying a successful item is idempotent via deterministic `_id`.
+The original multi-chunk batching proposal does not describe the implemented
+root-document replacement. Refer to the indexing service for its actual bulk
+request and per-item retry behavior.
 
 ## Reconciliation
 

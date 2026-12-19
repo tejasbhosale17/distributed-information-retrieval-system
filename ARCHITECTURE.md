@@ -11,14 +11,16 @@ Java Maven module. It uses Spring JDBC for explicit PostgreSQL transactions,
 advisory locks and outbox row locking rather than introducing JPA entities for
 this phase. Documents and tombstones receive immutable monotonically increasing
 versions, including updates whose bytes match an earlier version. URL fetching,
-distributed rate limiting, worker processing, and automated orphan-object
+distributed rate limiting and automated orphan-object
 collection are not implemented. See `PROJECT_STATUS.md` for validation and
 `docs/infrastructure/ingestion-service.md` for recovery procedures.
 
 ## 2. Architecture principles
 
 - **MVP before distribution:** deploy the smallest set of services that preserves independent scaling of ingestion, processing, and search.
-- **One writer, explicit ownership:** PostgreSQL document metadata is owned by the Java platform service; OpenSearch is owned by the Python processing/indexing worker; Redis is a cache only.
+- **One writer, explicit ownership:** PostgreSQL document metadata is owned by
+  the Java platform service; OpenSearch indexing is owned by the Java indexing
+  service; Redis is a cache only.
 - **Event delivery, not exactly-once assumptions:** Kafka is the asynchronous transport; databases and index updates make side effects idempotent. The system does not promise end-to-end exactly-once processing.
 - **Version first:** every document mutation carries `documentId`, `version`, `contentHash`, and `eventId`; stale updates cannot overwrite newer indexes.
 - **Durability before throughput:** the ingestion transaction stores metadata and an outbox record before acknowledging 202.
@@ -33,10 +35,11 @@ flowchart LR
   subgraph JVM[Java runtime]
     Platform[platform-api<br/>ingestion + control plane modules]
     Search[search-api]
+    Indexer[indexing-service]
     IR[libraries/retrieval-algorithms]
   end
   subgraph Python[Python runtime]
-    Worker[document-worker<br/>processing + indexing]
+    Worker[document-worker<br/>processing]
     RAG[rag-api / optional MVP+]
   end
   PG[(PostgreSQL)]
@@ -53,7 +56,10 @@ flowchart LR
   Platform -->|outbox relay| Kafka
   Worker --> Kafka
   Worker --> S3
-  Worker --> Open
+  Worker -->|processed artifact| S3
+  Kafka -->|processing completed| Indexer
+  Indexer --> S3
+  Indexer --> Open
   Search --> Open
   Search --> Redis
   Search -->|embeddings| Worker
@@ -96,7 +102,8 @@ Not owned: raw document storage or canonical document metadata writes.
 
 ### 3.3 Python `document-worker` (MVP)
 
-One deployable Python process with separate logical stages for parsing, processing and indexing. Separate worker processes consume the same topic for horizontal scaling.
+One deployable Python process for parsing and processing. Separate worker
+processes consume the same topic for horizontal scaling.
 
 Responsibilities:
 
@@ -106,14 +113,21 @@ Responsibilities:
 - Exact SHA-256 deduplication and near-duplicate detection.
 - Local sentence-transformer embeddings (planned; not in the current worker scope).
 - Kafka retry/DLT handling, idempotency and safe offset management.
-- OpenSearch bulk indexing, version checks, alias use and deletions.
 - Query embedding endpoint if not kept in the search service.
 
 Not owned: canonical source-file storage or PostgreSQL job state transitions in another service's table without an explicit platform API.
 
-The worker is split into modules and may be deployed independently later. It is not split into separate ingestion, processing and indexing services in MVP because this would add operational coupling and duplicate ownership. The initial worker publishes the documented processing-completed event with deterministic chunk IDs and persistent event receipts/SimHash fingerprints. Chunk body publication, OpenSearch indexing and embeddings remain unimplemented until their processing output contract is implemented.
+The Java indexer is a separate deployable because the requested phase moves
+OpenSearch ownership out of Python. The worker publishes processed artifact
+references and deterministic chunk IDs; embeddings remain future work.
 
-### 3.4 Python `rag-api` (advanced)
+### 3.4 Java `indexing-service` (MVP)
+
+Consumes processed document events and writes version-guarded root documents
+with nested chunks to OpenSearch. See ADR 0005 for atomic replacement and
+tombstone semantics. The service does not own raw ingestion metadata.
+
+### 3.5 Python `rag-api` (advanced)
 
 Optional FastAPI service. It may call `search-api` but must not bypass search security or write search state. It retrieves evidence, validates citations, applies context limits and calls an interchangeable provider abstraction.
 
@@ -124,6 +138,7 @@ distributed-hybrid-search-engine/
   pom.xml                         # parent POM / module and dependency management
   services/
     platform-api/
+    indexing-service/
     search-api/
   libraries/
     retrieval-algorithms/
@@ -153,6 +168,7 @@ Recommended parent POM modules:
   <module>libraries/event-contracts</module>
   <module>libraries/retrieval-algorithms</module>
   <module>services/platform-api</module>
+  <module>services/indexing-service</module>
   <module>services/search-api</module>
 </modules>
 ```
@@ -170,7 +186,7 @@ Pin direct dependencies and container image digests before release. The baseline
 | Spring Kafka | managed by Boot 3.5.7 | Keep Kafka protocol and Spring APIs aligned |
 | PostgreSQL JDBC | managed by Boot 3.5.7 | Flyway migration support |
 | Flyway | managed by Boot 3.5.7 | PostgreSQL migrations |
-| OpenSearch Java client | 2.19.1 | Match server 2.19.x family and Java 21 |
+| OpenSearch Java client | 2.19.0 if adopted | The implemented indexer uses the JDK HTTP client; 2.19.1 of the Java client does not exist in Maven Central |
 | OpenSearch server | 2.19.1 | Stable 2.x API; avoid mixing major versions |
 | Kafka | 3.8.0 / Confluent 7.8.0 | Spring Boot 3.5 compatibility; pin broker and clients together |
 | Redis | 7.4.1 | Rate-limit/cache baseline |

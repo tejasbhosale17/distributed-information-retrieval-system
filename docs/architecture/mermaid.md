@@ -11,6 +11,7 @@ sequenceDiagram
   participant Relay as Outbox relay
   participant Kafka
   participant Worker as document-worker
+  participant Indexer as indexing-service
   participant Search as OpenSearch
 
   Client->>Platform: POST document + Idempotency-Key
@@ -23,11 +24,13 @@ sequenceDiagram
   Relay->>PG: Mark published after ack
   Kafka->>Worker: DocumentIngestionRequested
   Worker->>S3: Read raw object
-  Worker->>Worker: Parse, deduplicate, chunk, embed
-  Worker->>PG: Record receipt/status/checkpoint
-  Worker->>Search: Bulk index version-aware chunks
-  Worker->>Kafka: DocumentIndexCompleted
-  Kafka->>Platform: Observer updates indexed state
+  Worker->>Worker: Parse, deduplicate, chunk
+  Worker->>S3: Store processed artifact
+  Worker->>Kafka: DocumentProcessingCompleted
+  Worker->>PG: Record processing receipt
+  Kafka->>Indexer: Processing completion
+  Indexer->>S3: Read processed artifact
+  Indexer->>Search: Version-guarded atomic document replacement
 ```
 
 ## Search sequence
