@@ -7,6 +7,24 @@ not compatible with the new indexer. A new physical index and controlled alias
 transition are required. The implementation's versioned mapping is the
 authoritative definition for the new generation.
 
+The current indexer's concrete mapping is defined in
+`services/indexing-service/src/main/java/com/retrieval/indexing/OpenSearchIndex.java`.
+Its keyword search fields are root `title` and aggregate `content`, both using
+the standard analyzer and BM25 similarity. `source`, `language`, `mimeType`,
+`documentId`, `documentVersion`, and `deleted` are filterable keyword/numeric
+fields. The arbitrary `metadata` object is retained with indexing disabled;
+its keys are not searchable or filterable. The read alias filters
+`deleted=false`. Search uses only this alias and also adds the tombstone filter.
+
+The standard analyzer applies Unicode word tokenization and lowercasing without
+the educational module's stemming, stop-word removal, accent folding or
+language-specific segmentation. The keyword API uses a boosted `multi_match`
+over title and content (defaults 3:1), exact phrase mode when requested,
+HTML-encoded highlights, exact totals and deterministic score/document-ID
+ordering. It does not expose a custom BM25 implementation; OpenSearch/Lucene
+computes the score and optional explanation. See `services/search-service/README.md`
+for the controlled fixture comparison and the resulting scoring caveats.
+
 ## Aliases and index generations
 
 MVP creates a versioned physical index per reindex generation, for example `documents-v20261218-0001`, and aliases:

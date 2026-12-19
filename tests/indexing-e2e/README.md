@@ -1,17 +1,18 @@
-# Indexing pipeline end-to-end test
+# Ingestion-to-search end-to-end test
 
 This JUnit test starts disposable PostgreSQL 16.6, Kafka 7.8.0, MinIO and
-OpenSearch 2.19.1 with Testcontainers, then runs the real platform and indexer
-Spring applications and the real Python worker. It uses a JWT decoder defined
-only in test code; it checks that unauthenticated ingestion is rejected.
-Nothing is mocked in the processing or indexing pipeline.
+OpenSearch 2.19.1 with Testcontainers, then runs the real platform, indexer and
+search Spring applications and the real Python worker. Test-only JWT decoding
+is used and unauthenticated ingestion and search are rejected. Nothing is
+mocked in the processing, indexing or search path.
 
-The test uploads and searches a multi-chunk document, updates it to one chunk,
-replays the original processing-completed event after the update and after
-deletion, waits for the indexer to commit each replay, verifies the tombstone
-and filtered search, and checks both dead-letter topics are empty. This tests
-keyword retrieval directly against OpenSearch, not a search API or vectors.
-It does not test process crash recovery or concurrent writers.
+The test uploads and searches a multi-chunk document through the authenticated
+keyword API, including source filtering, highlighting and an explanation
+response. It updates the document to one chunk, replays the original
+processing-completed event after update and deletion, waits for the indexer to
+commit each replay, verifies stale content is no longer returned by the search
+API and checks both dead-letter topics are empty. It tests keyword retrieval,
+not vectors. Process crash recovery and concurrent writers are not covered.
 
 ## Prerequisites and execution
 

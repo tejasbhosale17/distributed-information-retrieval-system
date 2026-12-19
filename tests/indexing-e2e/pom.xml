@@ -12,6 +12,7 @@
   <dependencies>
     <dependency><groupId>com.retrieval</groupId><artifactId>platform-api</artifactId><version>${project.version}</version><scope>test</scope></dependency>
     <dependency><groupId>com.retrieval</groupId><artifactId>indexing-service</artifactId><version>${project.version}</version><scope>test</scope></dependency>
+    <dependency><groupId>com.retrieval</groupId><artifactId>search-service</artifactId><version>${project.version}</version><scope>test</scope></dependency>
     <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-test</artifactId><scope>test</scope></dependency>
     <dependency><groupId>org.testcontainers</groupId><artifactId>junit-jupiter</artifactId><scope>test</scope></dependency>
     <dependency><groupId>org.testcontainers</groupId><artifactId>postgresql</artifactId><scope>test</scope></dependency>

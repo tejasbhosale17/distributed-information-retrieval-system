@@ -100,6 +100,13 @@ Responsibilities:
 
 Not owned: raw document storage or canonical document metadata writes.
 
+The current implementation provides authenticated keyword and explain
+endpoints only. It queries root `title` and aggregate `content` fields through
+the filtered read alias; filters are restricted to indexed source, language,
+MIME type, document ID and version fields. Semantic/hybrid retrieval, Redis
+caching, and arbitrary JSON metadata/date filtering remain planned. See
+`services/search-service/README.md` and `PROJECT_STATUS.md` for exact behavior.
+
 ### 3.3 Python `document-worker` (MVP)
 
 One deployable Python process for parsing and processing. Separate worker

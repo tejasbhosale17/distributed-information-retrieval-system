@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.retrieval.indexing.IndexingApplication;
 import com.retrieval.platform.PlatformApplication;
+import com.retrieval.search.SearchApplication;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -91,37 +92,45 @@ class IndexingPipelineTest {
         Process worker = null;
         try (ConfigurableApplicationContext platform = startPlatform();
              ConfigurableApplicationContext indexer = startIndexer();
+             ConfigurableApplicationContext search = startSearch();
              KafkaConsumer<String, String> events = consumer();
              KafkaProducer<String, String> producer = producer()) {
             worker = startWorker();
             int port = ((WebServerApplicationContext) platform).getWebServer().getPort();
             String api = "http://localhost:" + port + "/api/v1/documents";
+            String searchApi = "http://localhost:"
+                    + ((WebServerApplicationContext) search).getWebServer().getPort()
+                    + "/api/v1/search";
             HttpResponse<String> unauthenticated = request("POST", api, "{}");
             assertThat(unauthenticated.statusCode()).isEqualTo(401);
+            HttpResponse<String> unauthenticatedSearch = request("POST", searchApi + "/keyword",
+                    "{\"query\":\"firstversionmarker\"}");
+            assertThat(unauthenticatedSearch.statusCode()).isEqualTo(401);
             String original = "firstversionmarker " + "alpha beta gamma delta epsilon zeta eta theta ".repeat(8);
             JsonNode created = mutate("POST", api, null, document(original));
             String id = created.path("documentId").asText();
             assertThat(UUID.fromString(id)).isNotNull();
             JsonNode first = awaitDocument(id, 1, worker);
             assertThat(first.path("chunks").size()).isGreaterThan(1);
-            assertSearch(id, "firstversionmarker", true);
+            assertSearch(searchApi, id, "firstversionmarker", true);
+            assertExplanation(searchApi, id, "firstversionmarker");
             ConsumerRecord<String, String> firstEvent = awaitEvent(events, id, 1, worker);
 
             mutate("PUT", api + "/" + id, "1", document("secondversionmarker short document"));
             JsonNode updated = awaitDocument(id, 2, worker);
             assertThat(updated.path("chunks").size()).isEqualTo(1);
-            assertSearch(id, "secondversionmarker", true);
-            assertSearch(id, "firstversionmarker", false);
+            assertSearch(searchApi, id, "secondversionmarker", true);
+            assertSearch(searchApi, id, "firstversionmarker", false);
 
             replayAndAwaitCommit(producer, firstEvent);
             assertThat(readDocument(id).path("documentVersion").asInt()).isEqualTo(2);
-            assertSearch(id, "firstversionmarker", false);
+            assertSearch(searchApi, id, "firstversionmarker", false);
 
             mutate("DELETE", api + "/" + id, "2", null);
             awaitDeleted(id, 3, worker);
             replayAndAwaitCommit(producer, firstEvent);
             assertThat(readDocument(id).path("documentVersion").asInt()).isEqualTo(3);
-            assertSearch(id, "secondversionmarker", false);
+            assertSearch(searchApi, id, "secondversionmarker", false);
             assertNoDeadLetters();
         } finally {
             if (worker != null) {
@@ -193,6 +202,24 @@ class IndexingPipelineTest {
                 "--indexer.max-content-chars=10000000");
     }
 
+    private static ConfigurableApplicationContext startSearch() {
+        return start(new Class<?>[]{SearchApplication.class, TestJwt.class}, WebApplicationType.SERVLET,
+                "--server.port=0",
+                "--spring.main.allow-bean-definition-overriding=true",
+                "--spring.autoconfigure.exclude=org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration,"
+                        + "org.springframework.boot.autoconfigure.flyway.FlywayAutoConfiguration",
+                "--search.opensearch-url=" + searchUrl(),
+                "--search.read-alias=" + READ_ALIAS,
+                "--search.username=",
+                "--search.password=",
+                "--search.issuer=https://issuer.example",
+                "--search.audience=search",
+                "--search.title-boost=3.0",
+                "--search.content-boost=1.0",
+                "--search.connect-timeout=3s",
+                "--search.request-timeout=10s");
+    }
+
     private static ConfigurableApplicationContext start(Class<?>[] sources, WebApplicationType type, String... args) {
         SpringApplication app = new SpringApplication(sources);
         app.setWebApplicationType(type);
@@ -209,7 +236,7 @@ class IndexingPipelineTest {
             return token -> {
                 if (!"e2e-token".equals(token)) throw new JwtException("Invalid test token");
                 return Jwt.withTokenValue(token).header("alg", "none").subject("integration-test")
-                        .claim("scope", "documents.read documents.write")
+                        .claim("scope", "documents.read documents.write search.read")
                         .issuedAt(Instant.now()).expiresAt(Instant.now().plusSeconds(300)).build();
             };
         }
@@ -309,21 +336,55 @@ class IndexingPipelineTest {
         return JSON.readTree(response.body()).path("_source");
     }
 
-    private static void assertSearch(String id, String token, boolean expected) throws Exception {
+    private static void assertSearch(String searchApi, String id, String token, boolean expected) throws Exception {
         HttpResponse<String> refresh = request("POST", searchUrl() + "/e2e-index/_refresh", "");
         assertThat(refresh.statusCode()).as(refresh.body()).isEqualTo(200);
-        String query = JSON.writeValueAsString(Map.of("query", Map.of("match", Map.of("content", token))));
-        HttpResponse<String> response = request("POST", searchUrl() + "/" + READ_ALIAS + "/_search", query);
+        String query = JSON.writeValueAsString(Map.of(
+                "query", token,
+                "size", 10,
+                "filters", Map.of("source", List.of("test")),
+                "highlight", true));
+        HttpResponse<String> response = request("POST", searchApi + "/keyword", query, true);
         assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
-        JsonNode hits = JSON.readTree(response.body()).path("hits").path("hits");
+        JsonNode body = JSON.readTree(response.body());
+        assertThat(body.path("mode").asText()).isEqualTo("KEYWORD");
+        assertThat(body.path("cache").asText()).isEqualTo("BYPASS");
+        JsonNode hits = body.path("hits");
         boolean found = false;
-        for (JsonNode hit : hits) if (id.equals(hit.path("_id").asText())) found = true;
+        for (JsonNode hit : hits) {
+            if (id.equals(hit.path("documentId").asText())) {
+                found = true;
+                assertThat(hit.path("documentVersion").asInt()).isGreaterThan(0);
+                assertThat(hit.path("score").asDouble()).isPositive();
+                if (expected) {
+                    assertThat(hit.path("snippet").asText()).contains("<em>");
+                    assertThat(hit.path("source").asText()).isEqualTo("test");
+                }
+            }
+        }
         assertThat(found).as("search for %s: %s", token, response.body()).isEqualTo(expected);
     }
 
+    private static void assertExplanation(String searchApi, String id, String query) throws Exception {
+        String request = JSON.writeValueAsString(Map.of("query", query, "size", 10,
+                "filters", Map.of("documentId", List.of(id))));
+        HttpResponse<String> response = request("POST", searchApi + "/explain", request, true);
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+        JsonNode hit = JSON.readTree(response.body()).path("hits").get(0);
+        assertThat(hit.path("documentId").asText()).isEqualTo(id);
+        assertThat(hit.path("matchedQueries").get(0).asText()).isEqualTo("keyword_full_text");
+        assertThat(hit.path("explanation").path("value").asDouble()).isPositive();
+    }
+
     private static HttpResponse<String> request(String method, String url, String body) throws Exception {
+        return request(method, url, body, false);
+    }
+
+    private static HttpResponse<String> request(String method, String url, String body, boolean authenticated)
+            throws Exception {
         HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(15));
         if (body != null) builder.header("Content-Type", "application/json");
+        if (authenticated) builder.header("Authorization", "Bearer e2e-token");
         return HTTP.send(builder.method(method, body == null ? HttpRequest.BodyPublishers.noBody()
                 : HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());
     }

@@ -18,7 +18,7 @@ unimplemented.
 | 1. Architecture and foundation | Complete | Dev stack health and OpenSearch initialization previously verified |
 | 2. Document ingestion | In progress | Requested ingestion scope implemented and tested; planned URL ingestion and distributed rate limiting remain unimplemented |
 | 3. Processing and indexing | In progress | Processing and version-safe indexing implemented; downstream job state and reconciliation remain outstanding |
-| 4. Keyword retrieval | Not started | No search implementation |
+| 4. Keyword retrieval | In progress | Keyword API and educational algorithms implemented and verified; date-range and arbitrary JSON metadata filters are not supported by the current index mapping |
 | 5. Semantic and hybrid retrieval | Not started | No embeddings or hybrid search |
 | 6. Control plane and reliability | Not started | No replay, reconciliation or control API |
 | 7. Optional RAG | Not started | Optional extension |
@@ -74,8 +74,44 @@ unimplemented.
   `services/indexing-service/README.md` and ADR 0005 for configuration,
   migration constraints, duplicate-event assumptions and recovery.
 
+## Implemented keyword search and educational IR
+
+- The Spring Boot `search-service` exposes authenticated keyword and explain
+  endpoints. It performs BM25 full-text or phrase queries against the
+  `documents-read` alias, filters tombstones and supported indexed metadata
+  (`source`, `language`, `mimeType`, document ID and version), and provides
+  bounded pagination, highlighting, stable score/ID ordering and structured
+  sanitized explanation trees.
+- Search results include document ID/version, title, source, metadata, BM25
+  score, optional highlights and optional score details. Query boosts and
+  dependency timeouts are configurable. JWT issuer, audience and `search.read`
+  scope are required.
+- `libraries/retrieval-algorithms` is a standalone in-memory Java module with
+  Unicode tokenization, immutable postings/positions, TF-IDF cosine, BM25,
+  priority-queue Top-K and exact positional phrase matching. Formulas,
+  analyzer limits and a controlled OpenSearch comparison are in the module
+  and search-service READMEs.
+- The fixture comparison used five documents; educational BM25, TF-IDF and
+  OpenSearch agreed on the four matching document order for the tested query.
+  This small fixture is not a general ranking-equivalence or quality result.
+
 ## Validation results
 
+- Root Java reactor `.\mvnw.cmd -B -ntp package` passed: educational IR **9**,
+  platform API **18**, indexing service **18 passed / 4 skipped**, and search
+  service **11**; 56 passed, 0 failed, 4 skipped across 60 reported tests.
+  Search integration and controlled-comparison tests ran against OpenSearch
+  2.19.1. The Testcontainers Docker compatibility override was
+  `JAVA_TOOL_OPTIONS=-Dapi.version=1.44`; MinIO used the cached image digest
+  recorded below.
+- The opt-in end-to-end profile `.\mvnw.cmd -Pindexing-e2e -pl
+  tests/indexing-e2e -am -Dtest=IndexingPipelineTest
+  -Dsurefire.failIfNoSpecifiedTests=false clean package` passed: **1 test, 0 failures,
+  0 skipped**. It uploaded a document through the authenticated platform API,
+  processed and indexed it through Kafka and the real Python worker, then
+  searched through the Java search API. It covered phrase-independent keyword
+  search, source filtering, highlighting, explanations, update, stale replay
+  and deletion.
 - Current Java reactor `.\mvnw.cmd -B -ntp package` passed: platform API
   **18 passed**, indexing service **18 passed and 4 skipped**. The four skipped
   tests are alternatives requiring externally supplied disposable endpoints;
@@ -85,12 +121,6 @@ unimplemented.
 - Current Python worker unit suite:
   `workers\document-processing\.venv\Scripts\python.exe -m pytest workers\document-processing\tests\unit -q`
   passed **30 tests**.
-- The opt-in `indexing-e2e` reactor profile passed `clean package` with the
-  real pipeline test: **1 passed, 0 skipped**. It used the Docker API and
-  MinIO overrides above and `PYTHON_EXECUTABLE` pointing to the worker virtual
-  environment. A profile run without cleaning after the regular build failed
-  because the previously repackaged service jar was not a normal dependency;
-  the documented command now includes `clean`.
 - `mvnw.cmd -B -ntp package` passed with **18 tests**, 0 failures, 0 errors
   and 0 skipped in the previous ingestion phase: 5 service unit tests, 4 web/security tests and 9
   Testcontainers integration tests.
@@ -144,8 +174,8 @@ unimplemented.
   document versions. The single-event relay retries indefinitely with bounded
   backoff; outbox age needs operational monitoring.
 - The worker does not update Java job status. Deletion hides search records
-  using a retained tombstone; it does not remove stored objects. Search API,
-  operator replay and reconciliation remain unimplemented. Historical
+  using a retained tombstone; it does not remove stored objects. Semantic and
+  hybrid search, operator replay and reconciliation remain unimplemented. Historical
   completion events without artifact keys need reprocessing.
 - The local Compose initializer provisions the old flat-chunk index, which is
   incompatible with the new indexer. Use a fresh index and alias names or an
@@ -156,6 +186,12 @@ unimplemented.
   loopback-accessible local setup. Arbitrary metadata is stored but not indexed
   for search filtering. Same-version conflicting events are first-write-wins;
   changed processing output requires a new version or index generation.
+- Keyword filtering covers only indexed fields (`source`, `language`,
+  `mimeType`, document ID and version). Arbitrary metadata keys and date-range
+  filtering are unavailable until the document mapping indexes appropriate
+  typed fields. Pagination uses from/size and is not snapshot-consistent across
+  concurrent index updates. Results are single-tenant; `search.read` does not
+  provide per-document authorization.
 - Known failed bulk items are retried individually. A request-level failure or
   malformed bulk response with unknown item outcomes retries the whole poll and
   can dead-letter the entire poll after exhaustion; operators must review and
@@ -208,3 +244,15 @@ requests, validation commands and operator recovery procedures.
   `docs/decisions/0005-atomic-document-indexing.md`,
   `docs/infrastructure/document-worker.md` and
   `docs/infrastructure/ingestion-service.md`.
+
+## Files created or modified for keyword search
+
+- `pom.xml`, `libraries/retrieval-algorithms/`, and
+  `services/search-service/` (Maven modules, algorithms, REST API, security,
+  configuration, tests and usage/scoring documentation).
+- `tests/indexing-e2e/pom.xml` and
+  `tests/indexing-e2e/src/test/java/com/retrieval/e2e/IndexingPipelineTest.java`
+  plus `tests/indexing-e2e/README.md` now exercise and document the Java search
+  API after ingestion and indexing.
+- `ARCHITECTURE.md`, `IMPLEMENTATION_PLAN.md`, `docs/architecture/api-contracts.md`,
+  `docs/architecture/opensearch-index.md`, and `PROJECT_STATUS.md`.

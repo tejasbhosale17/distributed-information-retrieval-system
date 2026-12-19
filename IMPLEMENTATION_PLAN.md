@@ -133,6 +133,12 @@ Advanced/optional:
 - Pagination is stable and validates page/size bounds.
 - OpenSearch failure returns a typed 503 with retry guidance.
 
+**Current implementation note:** The keyword API and educational module are
+implemented. Current index documents index source, language, MIME type,
+document ID and version for filtering, but do not expose indexed date fields or
+arbitrary JSON metadata keys. Phase 4 remains in progress until the mapping and
+query contract support the remaining planned filter behavior.
+
 **Tradeoffs**
 
 - Educational algorithm scores need not equal production OpenSearch exactly due to analyzers, scoring options and IDF implementation differences.

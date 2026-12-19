@@ -26,8 +26,10 @@
 
 ### Implemented ingestion behavior
 
-The current implementation provides the document endpoints below, but not the
-control, search or RAG endpoints in this planning document. Authentication uses
+The platform API provides the document endpoints below. Control-plane and RAG
+endpoints remain planned. Keyword search and explain are implemented in the
+separate `search-service`; see its README for configuration and behavior.
+Authentication uses
 OAuth2 bearer JWTs with a configured issuer and audience. Reads require
 `documents.read`; mutations require `documents.write`. The deployment is
 single-tenant: these scopes grant access to all documents, not just documents
@@ -52,7 +54,8 @@ An accepted request guarantees that the object upload returned success and
 metadata, job, idempotency response and outbox event committed in PostgreSQL.
 It does not guarantee Kafka publication, document processing, or search
 visibility. Status currently transitions from `PENDING_OUTBOX` to `QUEUED`
-after a Kafka acknowledgment. No worker exists to advance the job further.
+after a Kafka acknowledgment. Downstream worker and indexer events do not yet
+advance platform job state.
 
 ### POST `/api/v1/documents`
 
@@ -160,13 +163,14 @@ All control endpoints require an admin role and use `Idempotency-Key` where muta
 
 ## Search API
 
-### POST `/api/v1/search`
+### POST `/api/v1/search` (planned dispatcher)
 
-Dispatches keyword, semantic or hybrid retrieval.
+The generic dispatcher and semantic/hybrid modes are planned. The implemented
+keyword and explain routes are described below.
 
 ```json
 {
-  "mode": "HYBRID",
+  "mode": "KEYWORD",
   "query": "distributed retrieval",
   "size": 10,
   "from": 0,
@@ -185,20 +189,30 @@ Mode values: `KEYWORD`, `SEMANTIC`, `HYBRID`. `size` is 1–100, `from` 0–10,0
 - `POST /api/v1/search/semantic`
 - `POST /api/v1/search/hybrid`
 
-Specialized endpoints accept the same search body minus `mode`.
+The implemented service currently exposes `POST /api/v1/search/keyword` and
+`POST /api/v1/search/explain`; semantic and hybrid routes remain planned.
+Keyword request fields are `query`, `size`, `from`, `filters`, `phrase`,
+`highlight`, and `explain`. Filters support `language`, `source`, `mimeType`,
+`documentId`, and `documentVersion` against indexed fields. Values within one
+filter are ORed, and different filters are ANDed. Arbitrary keys within the
+JSON `metadata` object are not searchable with the current index mapping.
+Results are ordered by BM25 score descending then document ID ascending. Both
+routes require a JWT with the `search.read` scope.
 
 ### POST `/api/v1/search/explain`
 
-Returns a trace of BM25/ANN candidates and fusion order. It must not expose secrets or internal infrastructure addresses.
+Returns a bounded, structured BM25 explanation tree for each hit. It does not
+expose raw OpenSearch descriptions, secrets, or infrastructure addresses.
+There is no ANN or fusion trace in the keyword-only implementation.
 
 ### Search response
 
 ```json
 {
   "requestId": "01J...",
-  "mode": "HYBRID",
+  "mode": "KEYWORD",
   "tookMs": 42,
-  "cache": "MISS",
+  "cache": "BYPASS",
   "total": 1234,
   "hits": [
     {
@@ -209,8 +223,13 @@ Returns a trace of BM25/ANN candidates and fusion order. It must not expose secr
       "source": "public-dataset",
       "score": 0.91,
       "metadata": {"language": "en"},
-      "chunkId": "01J...",
-      "explanation": null
+      "highlights": {"title": [], "content": ["Relevant <em>text</em>"]},
+      "matchedQueries": ["keyword_full_text"],
+      "explanation": {
+        "value": 0.91,
+        "description": "sum",
+        "details": []
+      }
     }
   ]
 }

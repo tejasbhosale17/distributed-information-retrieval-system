@@ -1,0 +1,21 @@
+spring:
+  jackson:
+    deserialization:
+      fail-on-unknown-properties: true
+      fail-on-trailing-tokens: true
+    mapper:
+      allow-coercion-of-scalars: false
+server:
+  error:
+    include-message: never
+search:
+  opensearch-url: ${OPENSEARCH_URL:http://localhost:9200}
+  read-alias: ${OPENSEARCH_READ_ALIAS:documents-read}
+  username: ${OPENSEARCH_USERNAME:}
+  password: ${OPENSEARCH_PASSWORD:}
+  issuer: ${JWT_ISSUER:}
+  audience: ${JWT_AUDIENCE:}
+  title-boost: ${SEARCH_TITLE_BOOST:3.0}
+  content-boost: ${SEARCH_CONTENT_BOOST:1.0}
+  connect-timeout: ${OPENSEARCH_CONNECT_TIMEOUT:3s}
+  request-timeout: ${OPENSEARCH_REQUEST_TIMEOUT:10s}
