@@ -151,8 +151,10 @@ async def _handle_record(
                     operation="DELETE",
                     job_attempt=lease.attempt,
                 )
-                await producer.send_and_wait(
+                await _send_with_timeout(
+                    producer,
                     settings.output_topic,
+                    settings,
                     key=str(event.document_id).encode("utf-8"),
                     value=json.dumps(output, separators=(",", ":"), ensure_ascii=False).encode("utf-8"),
                 )
@@ -262,8 +264,9 @@ async def _handle_record(
                     "MODEL_DIMENSION_MISMATCH",
                     "Embedding output dimension does not match the configured index dimension",
                 )
+            completion_id = event.processing_completion_id(lease.attempt)
             artifact_key = (
-                f"processed/{event.document_id}/{event.document_version}/{event.event_id}.json"
+                f"processed/{event.document_id}/{event.document_version}/{completion_id}.json"
             )
             artifact = {
                 "documentId": str(event.document_id),
@@ -327,8 +330,10 @@ async def _handle_record(
                 job_attempt=lease.attempt,
             )
             await _assert_lease(store, lease, lost)
-            await producer.send_and_wait(
+            await _send_with_timeout(
+                producer,
                 settings.output_topic,
+                settings,
                 key=str(event.document_id).encode("utf-8"),
                 value=json.dumps(output, separators=(",", ":"), ensure_ascii=False).encode(
                     "utf-8"
@@ -439,8 +444,10 @@ async def _publish_failure(
         attempt=attempt,
         job_attempt=lease.attempt,
     )
-    await producer.send_and_wait(
+    await _send_with_timeout(
+        producer,
         settings.dead_letter_topic,
+        settings,
         key=str(event.document_id).encode("utf-8"),
         value=json.dumps(dead_letter, separators=(",", ":"), ensure_ascii=False).encode(
             "utf-8"
@@ -491,13 +498,28 @@ async def _dead_letter_invalid_record(
         )
     else:
         value = record.value
-    await producer.send_and_wait(
+    await _send_with_timeout(
+        producer,
         settings.dead_letter_topic,
+        settings,
         key=record.key,
         value=value,
         headers=[("failure", f"{failure.code}:{failure}".encode("utf-8"))],
     )
     DEAD_LETTERS.inc()
+
+
+async def _send_with_timeout(producer: Any, topic: str, settings: Settings, **kwargs: Any) -> None:
+    try:
+        await asyncio.wait_for(
+            producer.send_and_wait(topic, **kwargs),
+            timeout=settings.kafka_send_timeout_seconds,
+        )
+    except TimeoutError as exc:
+        raise WorkerError(
+            "KAFKA", "KAFKA_SEND_TIMEOUT",
+            "Kafka output publication timed out", retryable=True,
+        ) from exc
 
 
 async def _commit(record: Any, consumer: Any) -> None:

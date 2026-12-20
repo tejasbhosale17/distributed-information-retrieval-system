@@ -35,6 +35,7 @@ class Settings:
     embedding_dimension: int
     job_lease_seconds: int = 900
     job_lease_heartbeat_seconds: int = 30
+    kafka_send_timeout_seconds: int = 30
 
     @property
     def database_conninfo(self) -> str:
@@ -91,6 +92,7 @@ class Settings:
             embedding_dimension=_integer("EMBEDDING_DIMENSION", 384),
             job_lease_seconds=_integer("WORKER_JOB_LEASE_SECONDS", 900),
             job_lease_heartbeat_seconds=_integer("WORKER_JOB_LEASE_HEARTBEAT_SECONDS", 30),
+            kafka_send_timeout_seconds=_integer("WORKER_KAFKA_SEND_TIMEOUT_SECONDS", 30),
         )
         if not 1 <= settings.max_attempts <= 10:
             raise ValueError("WORKER_MAX_ATTEMPTS must be between 1 and 10")
@@ -111,6 +113,8 @@ class Settings:
             or settings.embedding_dimension < 1
         ):
             raise ValueError("Embedding timeout, batch size and dimension must be positive")
+        if settings.kafka_send_timeout_seconds < 1:
+            raise ValueError("WORKER_KAFKA_SEND_TIMEOUT_SECONDS must be positive")
         if (
             settings.job_lease_seconds < 30
             or settings.job_lease_seconds > 3600

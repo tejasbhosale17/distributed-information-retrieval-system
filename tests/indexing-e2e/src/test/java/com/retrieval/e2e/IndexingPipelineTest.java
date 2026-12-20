@@ -382,6 +382,7 @@ class IndexingPipelineTest {
     private static ConfigurableApplicationContext startPlatform() {
         return start(new Class<?>[]{PlatformApplication.class, TestJwt.class}, WebApplicationType.SERVLET,
                 "--server.port=0",
+                "--spring.main.allow-bean-definition-overriding=true",
                 "--spring.datasource.url=" + POSTGRES.getJdbcUrl(),
                 "--spring.datasource.username=" + POSTGRES.getUsername(),
                 "--spring.datasource.password=" + POSTGRES.getPassword(),

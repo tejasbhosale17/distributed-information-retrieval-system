@@ -27,6 +27,19 @@ end-to-end dashboard validation and production deployment are incomplete.
 Phase 9 is in progress: a BEIR benchmark harness and standalone educational
 BM25 smoke are available, but the live distributed comparisons remain unrun.
 
+## Final production-readiness review
+
+A rigorous architecture and source review was completed on 2026-12-20. See
+`CODE_REVIEW.md` for Critical/High/Medium/Low findings and evidence. No
+Critical finding was established. High-priority fixes implemented in this
+review cover unmatched control receipt handling, status lease/retry fields,
+concurrent index/alias startup, attempt-specific worker artifacts/completions,
+bounded Kafka sends and attempt-encoded OpenSearch external versions.
+Cross-store S3/DB orphan cleanup, full stale in-flight fencing, reconciliation
+pagination, live tenant authorization and Kubernetes runtime deployment remain
+open. The system is suitable for a documented local/single-tenant demo, not
+an operational production claim.
+
 ## Phase status
 
 | Phase | Status | Notes |
@@ -246,14 +259,17 @@ BM25 smoke are available, but the live distributed comparisons remain unrun.
 
 ## Production-readiness review (2026-12-20)
 
-- The final default Java Maven reactor `verify` passed: **96 passed, 4 skipped**.
+- The final default Java Maven reactor `verify` passed: **99 passed, 0 failed,
+  4 skipped**. The live indexing-e2e profile passed **1 test, 0 failed** with
+  disposable PostgreSQL/Kafka/MinIO/OpenSearch/Redis and the pinned local
+  embedding service.
   The skipped external-service indexer tests require separately configured
   endpoints; container-backed Kafka/OpenSearch cases ran. Platform tests
   used disposable PostgreSQL, Kafka and MinIO; the MinIO image was
   `cgr.dev/chainguard/minio` with image ID
   `sha256:e4d7e793dd1057d6b5c1157100022f00b3f78ca562aded06e88a6c32f75cb9a6`,
   not the Compose MinIO image.
-- Worker Pytest: **39 passed, 1 skipped** (authenticated live platform
+- Worker Pytest: **40 passed, 1 skipped** (authenticated live platform
   integration not configured). RAG: **25 passed**. Embedding API tests in a
   temporary CPU container with current source and separately installed test
   dependencies: **5 passed, 1 skipped** (real model smoke not enabled;
@@ -262,7 +278,8 @@ BM25 smoke are available, but the live distributed comparisons remain unrun.
 - Dev, benchmark and isolated benchmark Compose configurations validated.
   Actionlint passed; Kubernetes local/RAG/observability overlays passed strict
   kubeconform with **17/18/29** resources respectively. No cluster was
-  deployed. The full pipeline was not rerun in this review.
+  deployed. The live pipeline was rerun successfully against disposable
+  dependencies and the pinned embedding service.
 - Focused tests also passed **24 platform and 2 indexer**
   cases, including a fresh OpenSearch 2.19.1 container running the actual
   initializer followed by indexer provisioning.
@@ -270,8 +287,8 @@ BM25 smoke are available, but the live distributed comparisons remain unrun.
   missing indexing deadline/outbox retry. Existing aliases are preserved.
   A database integration test covers the new retry event and rollback on a
   missing source event; it does not prove complete live pipeline recovery.
-- Production readiness remains **blocked** by cross-store stale-attempt
-  fencing, a completion/fingerprint race, single-tenant authorization,
+- Production readiness remains **blocked** by complete cross-store stale-attempt
+  and in-flight S3/Kafka fencing, S3/DB orphan cleanup, single-tenant authorization,
   local-only infrastructure security and historical dependency-audit
   findings. See `CODE_REVIEW.md`; no new vulnerability scan was performed.
 

@@ -108,6 +108,9 @@ class DocumentProcessor {
         if (versionNode == null || !versionNode.isIntegralNumber() || !versionNode.canConvertToLong()
                 || versionNode.longValue() < 1) throw new IllegalArgumentException("Invalid document version");
         long version = versionNode.longValue();
+        int attempt = event.path("jobAttempt").isIntegralNumber() && event.path("jobAttempt").canConvertToInt()
+                ? event.path("jobAttempt").asInt() : 1;
+        if (attempt < 1 || attempt > 20) throw new IllegalArgumentException("Invalid job attempt");
         String hash = text(event, "contentHash");
         if (!SHA.matcher(hash).matches()) throw new IllegalArgumentException("Invalid content hash");
         JsonNode payload = event.get("payload");
@@ -120,6 +123,7 @@ class DocumentProcessor {
             document.put("documentVersion", version);
             document.put("contentHash", hash);
             document.put("deleted", true);
+            document.put("jobAttempt", attempt);
             document.set("chunks", mapper.createArrayNode());
         } else if ("UPSERT".equals(operation)) {
             String embeddingModel = text(payload, "embeddingModel");
@@ -141,7 +145,8 @@ class DocumentProcessor {
         } else {
             throw new IllegalArgumentException("Unsupported operation");
         }
-        return new OpenSearchIndex.Document(id, version, document);
+        document.put("jobAttempt", attempt);
+        return new OpenSearchIndex.Document(id, version, attempt, document);
     }
 
     ObjectNode prepareArtifact(

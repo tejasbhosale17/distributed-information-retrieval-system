@@ -1,199 +1,66 @@
-# Architecture and production-readiness review
+# Production-readiness code review
 
-Reviewed 2026-12-20. This is a local-development system, **not production
-ready**. Severity reflects impact if deployed beyond its documented trusted,
-single-node environment. Findings describe code paths and operational risks;
-they are not claims of independently demonstrated exploitation.
+Reviewed: 2026-12-20
 
-## Critical
+## Executive summary
 
-No critical defect was established in this review. This is not a security
-certification or a complete vulnerability assessment.
+The system has a coherent modular architecture and meaningful at-least-once, version-fenced recovery mechanics. It is not production-ready: unresolved cross-store recovery, single-node infrastructure assumptions, limited authorization, incomplete reconciliation and absent live distributed benchmarks are the main gaps.
 
-## High
+## Critical findings
 
-### H1: stale attempts can affect S3 and Kafka — open
+No independently verified exploit or code-path vulnerability was established. This is not a security certification or production deployment audit.
 
-- **Evidence:** [worker pipeline](workers/document-processing/src/document_worker/pipeline.py)
-  writes an artifact and publishes to Kafka outside the PostgreSQL lease
-  transaction; [store](workers/document-processing/src/document_worker/store.py)
-  fences only database writes. [Indexer](services/indexing-service/src/main/java/com/retrieval/indexing/OpenSearchIndex.java)
-  uses strict external document versions, not attempt versions.
-- **Impact:** after a lease expires, an already-in-flight old attempt can
-  overwrite the shared artifact for the same input or publish a completion
-  that wins the same-version index write. Attempt IDs and database fencing do
-  not prevent those side effects.
-- **Fix:** design durable, attempt-specific immutable artifacts and a
-  transactionally fenced publication/index-acceptance protocol; handle
-  replay, same-version conflicts and crashes across all stores.
-- **Regression:** pause an old attempt during S3 write and Kafka publication,
-  expire/reclaim its lease, finish a new attempt, then release the old
-  attempt; assert the canonical artifact, index and status cannot regress.
-  Existing tests do not establish this guarantee.
+## High findings
 
-### H2: observer can prevent fingerprint persistence — open
+| ID | Status | Finding | Affected files | Impact | Fix and regression test |
+|---|---|---|---|---|---|
+| H1 | Fixed — live stale-side-effect replay remains unverified | In-flight stale worker attempts could publish shared artifacts/completions after losing their lease. | `workers/document-processing/src/document_worker/{events.py,pipeline.py,settings.py,store.py}`; `services/indexing-service/src/main/java/com/retrieval/indexing/{DocumentProcessor.java,OpenSearchIndex.java}` | Stale artifacts or same-version index writes could survive. | Attempt-specific completion IDs and artifact keys were added. Kafka sends now have application-level deadlines. External OpenSearch versions now encode canonical version plus bounded job attempt. Python and Java regressions cover distinct attempts and monotonic external versions. A crash-release race with real Kafka/S3 remains untested. |
+| H2 | Fixed | Control receipts were inserted before state/attempt validation. | `ControlPlaneService.java`; `IngestionIntegrationTest.java` | One unmatched event could suppress a later valid redelivery. | Receipt insertion now follows job/version/attempt validation. Added unmatched-event-then-valid-redelivery regression. |
+| H3 | Fixed | Status omitted actual lease and worker retry fields. | `IngestionService.java`; `IngestionIntegrationTest.java` | Operators could not distinguish lease expiry or worker retry from outbox retry. | Status now reports actual lease expiry, retry time and job/outbox error fallback. Added a lease/retry-field integration test. |
+| H4 | Fixed | Concurrent index/alias startup could race. | `OpenSearchIndex.java`; `OpenSearchIndexTest.java` | Two replicas could fail provisioning. | Already-created physical indexes and aliases are revalidated/tolerated. Unit tests cover versioned alias/bulk behavior. Concurrent real replicas remain untested. |
+| H5 | Open | S3/MinIO writes are outside PostgreSQL transactions and there is no orphan sweeper. | `IngestionService.java`; `S3ObjectStorage.java`; migrations | Database failure or crash after upload can leave unreachable objects. | Add a durable object-upload state or compensating cleanup transaction/job and a DB-failure-after-put test. |
+| H6 | Open | JWT, ingestion and search authorization is single-tenant/scope-wide. | platform/search/security configuration; RAG API; Compose/Kubernetes | Cross-document authorization and multi-tenant isolation are absent. | Add tenant/document ownership and policy checks, private metrics and TLS. Test cross-tenant denial and oversized/rate-limited bodies. |
 
-- **Evidence:** the worker publishes a completion before calling `store.record`
-  in [pipeline.py](workers/document-processing/src/document_worker/pipeline.py).
-  The [control observer](services/platform-api/src/main/java/com/retrieval/platform/control/ControlPlaneService.java)
-  can first advance the state and clear its token; `record` requires a live
-  `PROCESSING` lease. Redelivery of an already-advanced job records
-  `ALREADY_ADVANCED` without a fingerprint.
-- **Impact:** timing can leave a completed indexed document without a
-  fingerprint, so later exact and near-duplicate matches may be missed.
-- **Fix:** redesign the completion/receipt handoff with durable publication
-  and fencing so completion cannot invalidate a legitimate pending
-  fingerprint transaction; retain at-least-once recovery on every crash
-  boundary. Do not merely move the receipt before Kafka publication.
-- **Regression:** coordinate real worker and observer transactions so both
-  processing and index completion precede fingerprint persistence; verify
-  the fingerprint survives, redelivery is safe, and failed publication
-  cannot lose a document.
+## Medium findings
 
-### H3: local security and dependency posture — open
+| ID | Finding | Impact | Suggested fix / regression |
+|---|---|---|---|
+| M1 | Reconciliation examines only a bounded first PostgreSQL page and does not list OpenSearch-only documents. | Drift outside the page or extra index documents may remain unseen. | Cursor/keyset pagination and bounded OpenSearch-only enumeration; test a corpus larger than one reconciliation page. |
+| M2 | Redis stale data is TTL-led rather than document-invalidated. | Updates/deletes can remain visible until expiry or generation rotation. | Version-aware invalidation or explicit purge/shorter TTL; test update/delete after cache population. |
+| M3 | Status has no confirmed latest-indexed version. | Clients cannot tell whether the canonical version is searchable. | Add a durable indexed-version state updated after confirmed completion and expose it in status. |
+| M4 | In-flight completion/DLT and OpenSearch indexing are outside PostgreSQL transactions. | Timeout and crash windows can duplicate or delay completion. | Keep attempt fencing and reconciliation, but add bounded indexing-stage recovery and a live worker-index timeout test. |
+| M5 | Outbox relay processes one event per poll and holds one row lock. | Bulk publication throughput may bottleneck. | Publish bounded batches while preserving per-document ordering; benchmark large outbox queues. |
+| M6 | Search/reconciliation response bodies can differ in bounds. | Oversized/stalled reconciliation responses can consume resources. | Apply the search service's limited subscriber/deadline pattern to reconciliation. |
+| M7 | RAG forwards caller bearer tokens but does not authenticate itself. | RAG is a pass-through; ingress identity is not enforced. | Add issuer/audience validation or mTLS/service identity and test unauthorized access. |
+| M8 | The educational BM25 benchmark is not a live distributed benchmark. | Platform, cache and 100k performance remain unknown. | Keep current smoke isolated and run live BM25/semantic/hybrid benchmarks with raw machine-readable output. |
 
-- **Evidence:** [Compose](compose.yaml), [Kubernetes guide](docs/infrastructure/kubernetes-local.md)
-  and [search guide](services/search-service/README.md) describe single-node,
-  partly unauthenticated or plaintext dependencies and scope-wide access to
-  all documents. [Ingestion guide](docs/infrastructure/ingestion-service.md)
-  documents missing distributed rate limiting and pre-deserialization JSON
-  body limits. Historical dependency scans in [status](PROJECT_STATUS.md)
-  reported advisories and high/critical SBOM findings; those scans were not
-  rerun here and are not proof that each finding is exploitable.
-- **Impact:** exposing this local topology or using it for mutually untrusted
-  tenants risks unauthorized access or resource exhaustion; dependency
-  exposure remains unresolved.
-- **Fix:** establish production trust boundaries, TLS and authenticated
-  dependencies, tenant/document authorization where required, ingress body and
-  rate limits, secrets management, and upgrade or explicitly disposition
-  current scan findings.
-- **Regression:** deployment security tests for denied cross-tenant access,
-  oversized bodies, rate limits, TLS/credential failures and a clean,
-  reproducible dependency scan.
+## Low findings
 
-### H4: unfiltered initializer alias prevented fresh indexer startup — fixed
+- Metrics endpoints are primarily network-isolated rather than authenticated; restrict them in deployment.
+- The local Compose topology is intentionally plaintext/single-node and must not be presented as HA.
+- CI dependency scans have been configured but advisories remain outstanding and must be dispositioned.
+- Arbitrary metadata/date filtering and physical index-generation alias switching remain outside the implemented MVP.
 
-- **Evidence:** [initializer](infrastructure/docker/opensearch/init-opensearch.sh)
-  previously omitted the filter required by
-  [indexer alias validation](services/indexing-service/src/main/java/com/retrieval/indexing/OpenSearchIndex.java).
-- **Impact:** fresh infrastructure initialization could create an alias that
-  the indexer refuses, blocking indexing.
-- **Fix:** create `documents-read` with `deleted=false`; preserve existing
-  aliases and require explicit migration when incompatible.
-- **Regression:** [initializer tests](infrastructure/docker/opensearch/test_init_opensearch.py)
-  check both alias requests, existing-alias preservation and error handling.
-  A [container integration test](services/indexing-service/src/test/java/com/retrieval/indexing/OpenSearchIntegrationTest.java)
-  also ran the initializer against OpenSearch 2.19.1 and verified indexer
-  provisioning accepts the resulting aliases.
+## Positive findings
 
-### H5: platform JWT expiration was optional — fixed
+- PostgreSQL owns document versions, jobs, history and outbox in explicit transactions.
+- Kafka keys are document IDs and event payloads carry versions and attempt fences.
+- OpenSearch uses strict external versions and tombstones to prevent older canonical versions overwriting newer versions.
+- Worker leases fence PostgreSQL receipt/fingerprint writes and stale tokens cannot renew or record state.
+- Search validates embedding identity, vector dimension/norm, response structure and dependency boundaries.
+- Redis cache keys include effective parameters, subject, scopes, model identity and explicit generation.
+- Testcontainers and live pipeline tests exercise real PostgreSQL/Kafka/MinIO/OpenSearch/Redis behavior in the available environment.
 
-- **Evidence:** the platform relied on Spring's default timestamp validator,
-  which accepts a correctly signed token without `exp`. A signed-token
-  reproduction failed before the change.
-- **Impact:** otherwise valid scoped tokens lacking expiration could remain
-  usable indefinitely.
-- **Fix:** [platform security configuration](services/platform-api/src/main/java/com/retrieval/platform/ingestion/InfrastructureConfiguration.java)
-  requires `exp` while retaining signature, issuer, timestamp and audience
-  validation and lazy discovery.
-- **Regression:** [JWT test](services/platform-api/src/test/java/com/retrieval/platform/ingestion/JwtValidationTest.java)
-  exercises valid, missing/expired `exp`, missing/wrong audience, wrong issuer
-  and invalid-signature tokens.
+## Verified final test state
 
-### H6: lost indexing completion left jobs stuck — fixed, live retry unverified
+- Java root reactor: **99 passed, 4 skipped, 0 failed**.
+- Platform API integration suite: **25 passed** after adding the status and unmatched-control regressions.
+- Indexer targeted suite: **16 passed** after attempt-encoded external-version changes.
+- Worker suite: **40 passed, 1 skipped**.
+- RAG suite: **25 passed** in a temporary locked environment.
+- Live end-to-end pipeline: **1 passed, 0 failed** after rerun with the verified MinIO digest and pinned local embedding service.
+- Kubernetes manifests and benchmark harness were previously schema/config validated, not runtime deployed.
 
-- **Evidence:** processing completion previously cleared `lease_expires_at`
-  while the recovery query required it. An integration regression reproduced
-  the missing indexing deadline.
-- **Impact:** a permanently lost completion or DLT could leave a job in
-  `INDEXING` indefinitely.
-- **Fix:** [control plane](services/platform-api/src/main/java/com/retrieval/platform/control/ControlPlaneService.java)
-  sets a configurable deadline and atomically enqueues a fresh event on
-  expiry, bounded by the job attempt limit; legacy null-deadline jobs are
-  also considered. An absent source outbox event fails the transaction.
-- **Regression:** [integration tests](services/platform-api/src/test/java/com/retrieval/platform/ingestion/IngestionIntegrationTest.java)
-  cover deadline creation, new event identity/version, repeated recovery,
-  exhaustion and rollback. The complete worker-to-index timeout retry has not
-  been exercised; timeout selection must exceed expected queue delay.
+## Resource and performance conclusions
 
-## Medium
-
-### M1: duplicate detection is best effort and scales linearly
-
-- **Evidence:** [fingerprint lookup](workers/document-processing/src/document_worker/store.py)
-  scans SimHash candidates and concurrent workers can both query before
-  either persists a fingerprint.
-- **Impact:** concurrent duplicates can be missed and near-duplicate lookup can
-  become a processing bottleneck as the corpus grows; this is in addition to
-  H2.
-- **Fix:** define exact-match concurrency semantics, serialize or uniquely
-  claim exact hashes as appropriate, and use a measured approximate candidate
-  index for SimHash.
-- **Regression:** barrier-synchronized identical documents and a representative
-  corpus-size latency/load benchmark.
-
-### M2: cached results and index migrations need operator coordination
-
-- **Evidence:** [search guide](services/search-service/README.md) documents
-  TTL-bounded update/delete staleness and explicit index-generation rotation;
-  [control plane](docs/infrastructure/control-plane.md) reindexes only the
-  active index and reconciliation examines only a bounded first page.
-- **Impact:** stale search results persist until TTL expiry; a partial
-  reconciliation or improperly coordinated alias switch can miss documents or
-  serve an old generation.
-- **Fix:** add cursor-based complete reconciliation and coordinated generation
-  switching/invalidation or keep caching disabled where freshness is required.
-- **Regression:** update/delete with cache populated, alias switch across
-  multiple search instances, and corpus larger than one reconciliation page.
-
-### M3: throughput, quality and recovery are not production characterized
-
-- **Evidence:** [outbox relay](services/platform-api/src/main/java/com/retrieval/platform/outbox/OutboxRelay.java)
-  sends at most one event per poll while holding a row lock. [benchmark report](BENCHMARK_REPORT.md)
-  contains only a 250-document standalone library smoke, not platform results.
-- **Impact:** default throughput, 100k-scale ingestion, distributed worker
-  scaling, real retrieval quality and outage recovery cannot be inferred.
-- **Fix:** run isolated, reproducible platform benchmarks with relevance
-  judgments and fault injection before tuning batching or deployment sizing.
-- **Regression:** record raw BM25/semantic/hybrid, cache, scaling, batch-size
-  and recovery runs with resource and environment metadata.
-
-### M4: resource and deployment limits need real validation
-
-- **Evidence:** the [local Kubernetes topology](docs/infrastructure/kubernetes-local.md)
-  co-locates multiple services and cannot scale them independently; manifests
-  have only been rendered and schema-checked. The worker caps raw and
-  serialized processed documents, and the 128-token embedding model truncates
-  longer chunks.
-- **Impact:** resource contention, unavailable scaling and truncation can
-  affect availability or recall. Kubernetes and cloud behavior remain unknown.
-- **Fix:** validate isolated deployment under load, establish per-service TLS
-  and storage boundaries, measure memory and tune chunk/model selection.
-- **Regression:** full deployment rollout, probes, restart/failover and
-  long-document relevance tests.
-
-## Low
-
-### L1: Windows checkouts can alter shell-script line endings — fixed
-
-- **Evidence:** a Windows Git configuration with `core.autocrlf=true` can
-  check out `.sh` scripts with CRLF.
-- **Impact:** shell entrypoints can fail under WSL or Linux containers.
-- **Fix:** [.gitattributes](.gitattributes) requires LF for shell scripts.
-- **Regression:** check out on Windows with autocrlf enabled and execute
-  startup/initializer scripts in a Linux shell.
-
-## Verification
-
-The final Java reactor `verify` passed **96 tests, 4 skipped**. Worker:
-**39 passed, 1 skipped**; RAG: **25 passed**; embedding API in a temporary
-container with separately installed test dependencies: **5 passed, 1 skipped**
-(not a fresh locked CI environment); initializer: **3 passed**; benchmark
-harness: **9 passed**. The embedding model and authenticated live worker
-pipeline were not rerun. Dev, benchmark and isolated benchmark Compose
-configuration, actionlint, and three Kubernetes overlay schema checks passed.
-Focused tests also passed **24 platform and 2 OpenSearch cases**, including
-the fresh-container initializer and additional legacy-deadline coverage.
-No Kubernetes deployment, current vulnerability scan, live benchmark or
-full-pipeline indexing-timeout recovery was performed. See
-[status](PROJECT_STATUS.md) and [benchmark report](BENCHMARK_REPORT.md).
+No sustained ingestion throughput, 100k-scale, cache-hit latency or worker-scalability measurements are claimed. The only measured SciFact result is for the standalone in-memory educational library on 250 documents and must not be presented as an OpenSearch or distributed-platform result.

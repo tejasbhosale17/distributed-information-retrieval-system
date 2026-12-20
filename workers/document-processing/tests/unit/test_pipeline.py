@@ -1,3 +1,4 @@
+import asyncio
 import json
 import hashlib
 import uuid
@@ -149,6 +150,9 @@ def test_processing_completion_id_is_stable_per_attempt_but_changes_after_lease_
 
     assert first["eventId"] == duplicate["eventId"]
     assert first["eventId"] != recovered["eventId"]
+    first_key = f"processed/{event.document_id}/{event.document_version}/{event.processing_completion_id(1)}.json"
+    recovered_key = f"processed/{event.document_id}/{event.document_version}/{event.processing_completion_id(2)}.json"
+    assert first_key != recovered_key
 
 
 async def test_duplicate_receipt_skips_storage_and_publication(worker_settings):
@@ -197,6 +201,30 @@ async def test_paused_pipeline_rewinds_without_claiming_or_processing(worker_set
     assert producer.messages == []
     assert store.claims == {}
 
+
+async def test_kafka_send_timeout_is_bounded_and_retried(worker_settings):
+    class SlowProducer:
+        async def send_and_wait(self, topic, **kwargs):
+            await asyncio.sleep(0.05)
+
+    content = b"kafka timeout"
+    record = build_ingestion_record(content, operation="DELETE")
+    store = InMemoryStore({str(record.document_id): 1})
+    settings = worker_settings.__class__(**{
+        **worker_settings.__dict__,
+        "kafka_send_timeout_seconds": 0,
+        "max_attempts": 2,
+    })
+    # The timeout guard itself is one second, so verify the helper directly
+    # instead of depending on wall-clock scheduling in the retry loop.
+    from document_worker.pipeline import _send_with_timeout
+    try:
+        await _send_with_timeout(SlowProducer(), "output", settings)
+    except WorkerError as exc:
+        assert exc.code == "KAFKA_SEND_TIMEOUT"
+        assert exc.retryable
+    else:
+        raise AssertionError("Slow Kafka send unexpectedly completed")
 
 async def test_postgres_claim_outage_does_not_start_or_acknowledge_work(worker_settings):
     class UnavailablePostgresStore(InMemoryStore):
@@ -434,7 +462,7 @@ async def test_artifact_contains_stable_ordered_chunks_and_original_metadata(wor
             settings=worker_settings, sleep=no_wait,
         )
     payload = json.loads(producer.messages[0][1]["value"])["payload"]
-    key = f"processed/{record.document_id}/7/{record.envelope['eventId']}.json"
+    key = f"processed/{record.document_id}/7/{IngestionEvent.from_bytes(record.value).processing_completion_id(1)}.json"
     assert payload["operation"] == "UPSERT"
     assert payload["artifactKey"] == key
     assert len(storage.objects) == 1

@@ -48,7 +48,12 @@ class OpenSearchIndex {
         HttpResponse<String> found = request("GET", "/" + p.index(), null);
         if (found.statusCode() == 404) {
             HttpResponse<String> create = request("PUT", "/" + p.index(), mapping());
-            if (create.statusCode() / 100 != 2) throw failure("create index", create);
+            if (create.statusCode() / 100 != 2
+                    && !create.body().contains("resource_already_exists_exception")) {
+                throw failure("create index", create);
+            }
+            HttpResponse<String> concurrentFound = request("GET", "/" + p.index(), null);
+            if (concurrentFound.statusCode() / 100 != 2) throw failure("inspect concurrently created index", concurrentFound);
         } else if (found.statusCode() / 100 == 2) {
             JsonNode meta = mapper.readTree(found.body()).path(p.index()).path("mappings").path("_meta");
             if (!"atomic-document-v2".equals(meta.path("indexer_schema").asText())
@@ -69,7 +74,13 @@ class OpenSearchIndex {
         }
         if (!actions.isEmpty()) {
             HttpResponse<String> result = request("POST", "/_aliases", mapper.writeValueAsString(changes));
-            if (result.statusCode() / 100 != 2) throw failure("create aliases", result);
+            if (result.statusCode() / 100 != 2) {
+                checkAlias(p.readAlias(), true);
+                checkAlias(p.writeAlias(), false);
+                if (!aliasExists(p.readAlias()) || !aliasExists(p.writeAlias())) {
+                    throw failure("create aliases", result);
+                }
+            }
         }
         checkAlias(p.readAlias(), true);
         checkAlias(p.writeAlias(), false);
@@ -98,7 +109,11 @@ class OpenSearchIndex {
             throw new IllegalStateException("Write alias is not an unfiltered write index");
     }
 
-    record Document(String id, long version, ObjectNode body) {}
+    record Document(String id, long version, int attempt, ObjectNode body) {
+        Document(String id, long version, ObjectNode body) {
+            this(id, version, 1, body);
+        }
+    }
 
     static final class BulkItemException extends IllegalStateException {
         private final int index;
@@ -113,13 +128,19 @@ class OpenSearchIndex {
         writeBatch(List.of(new Document(id, version, document)));
     }
 
+    private static long externalVersion(Document document) {
+        if (document.attempt() < 1 || document.attempt() > 20)
+            throw new IllegalArgumentException("Invalid job attempt");
+        return ((document.version() - 1L) * 21L) + document.attempt();
+    }
+
     void writeBatch(List<Document> documents) throws Exception {
         if (documents.isEmpty()) return;
         var body = new StringBuilder();
         for (Document document : documents) {
             ObjectNode action = mapper.createObjectNode();
             action.putObject("index").put("_index", p.writeAlias()).put("_id", document.id())
-                    .put("version", document.version()).put("version_type", "external");
+                    .put("version", externalVersion(document)).put("version_type", "external");
             body.append(mapper.writeValueAsString(action)).append('\n')
                     .append(mapper.writeValueAsString(document.body())).append('\n');
         }
@@ -172,7 +193,7 @@ class OpenSearchIndex {
                   "mimeType":{"type":"keyword"},"metadata":{"type":"object","enabled":false},
                   "language":{"type":"keyword"},"contentHash":{"type":"keyword"},"deleted":{"type":"boolean"},
                   "embeddingModel":{"type":"keyword"},"embeddingModelRevision":{"type":"keyword"},
-                  "embeddingDimension":{"type":"integer"},
+                  "embeddingDimension":{"type":"integer"},"jobAttempt":{"type":"integer"},
                   "content":{"type":"text","analyzer":"standard_multilingual","similarity":"BM25"},
                   "chunks":{"type":"nested","dynamic":"strict","properties":{
                     "chunkId":{"type":"keyword"},"chunkIndex":{"type":"integer"},

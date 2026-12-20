@@ -38,6 +38,60 @@ hybrid ranking. Kafka delivery is **at least once**, not exactly once.
 The RAG service is optional and citation IDs do not prove factual accuracy.
 See [architecture](ARCHITECTURE.md) and [event contracts](docs/architecture/kafka-topics.md).
 
+```mermaid
+sequenceDiagram
+  participant C as Client
+  participant P as Platform API
+  participant PG as PostgreSQL
+  participant K as Kafka
+  participant W as Python Worker
+  participant S3 as S3/MinIO
+  participant E as Embedding Service
+  participant I as Java Indexer
+  participant OS as OpenSearch
+  C->>P: POST document / update / delete
+  P->>S3: Store raw or tombstone metadata
+  P->>PG: Create version, job and outbox atomically
+  P-->>C: 202 with job/document/status IDs
+  PG-->>K: Relay outbox event
+  K->>W: Document ingestion event
+  W->>S3: Read raw object
+  W->>E: Embed chunks
+  W->>S3: Write processed artifact
+  W->>K: Processing-completed event
+  K->>I: Processing-completed event
+  I->>S3: Read processed artifact
+  I->>OS: Versioned bulk replace/tombstone
+  I->>K: Index-completed event
+  K->>P: Advance durable job state
+```
+
+```mermaid
+sequenceDiagram
+  participant C as Client
+  participant S as Search API
+  participant R as Redis
+  participant E as Embedding Service
+  participant OS as OpenSearch
+  C->>S: Search mode, filters, pagination
+  S->>R: Scoped cache lookup
+  alt Cache hit
+    R-->>S: Cached response
+  else Live retrieval
+    opt Semantic or hybrid
+      S->>E: Embed query
+      E-->>S: 384-D normalized vector
+      S->>OS: Nested ANN candidates
+    end
+    opt Keyword or hybrid
+      S->>OS: BM25 candidates
+    end
+    S->>S: Fuse ranks / paginate / redact explanation
+    S->>R: Cache successful non-empty result (TTL)
+  end
+  S-->>C: Structured hits or typed dependency error
+```
+
 ## Local setup
 
 Requirements: Java 21, Python 3.11, Docker/Compose and sufficient RAM.
@@ -108,14 +162,17 @@ optional answer generation see [RAG setup](ai/rag-service/README.md).
 
 ## Verification and benchmarks
 
-The 2026-12-20 default Java reactor `verify` passed **96 tests, with 4
-external-service tests skipped**. Worker tests: **39 passed, 1 skipped**;
-RAG: **25 passed**; embedding API: **5 passed, 1 model smoke skipped**.
-Focused tests also passed **24 platform and 2 indexer cases**, including
-the actual initializer against disposable OpenSearch.
-Compose configurations and Kubernetes schema checks passed; no Kubernetes
-runtime deployment or complete live pipeline was rerun in this review.
-Details and test prerequisites are in [project status](PROJECT_STATUS.md).
+The 2026-12-20 default Java reactor `verify` passed **99 tests, 0 failures,
+4 external-service skips**. The live indexing-e2e profile passed **1 test,
+0 failures** with real disposable PostgreSQL/Kafka/MinIO/OpenSearch/Redis and
+the pinned embedding service. Worker Pytest passed **40, 1 skipped**; RAG
+Pytest passed **25**. The RAG run used a temporary environment with locked
+dependencies. Compose configurations and Kubernetes manifests passed
+render/schema checks; no Kubernetes runtime cluster or live cloud deployment
+was performed.
+
+See [production-readiness code review](CODE_REVIEW.md), [project status](PROJECT_STATUS.md),
+[benchmark report](BENCHMARK_REPORT.md), and [raw benchmark results](benchmarks/results/scifact-smoke-final-20261220/run.json).
 
 The only measured SciFact run indexed **250 documents** and queried **15**
 using the standalone in-memory educational BM25 library. First-pass p50/p95

@@ -162,9 +162,11 @@ public class IngestionService {
             Map<String, Object> outbox = db.queryForMap(
                     "select next_publish_attempt_at,last_error from outbox_events where job_id=? "
                             + "order by created_at desc,id desc limit 1", row.get("id"));
-            result.put("leaseExpiresAt", null);
-            result.put("retryAt", outbox.get("next_publish_attempt_at"));
-            result.put("lastError", outbox.get("last_error"));
+            result.put("leaseExpiresAt", row.get("lease_expires_at"));
+            result.put("retryAt", row.get("next_attempt_at") == null
+                    ? outbox.get("next_publish_attempt_at") : row.get("next_attempt_at"));
+            result.put("lastError", row.get("last_error_message") == null
+                    ? outbox.get("last_error") : row.get("last_error_message"));
             result.put("history", db.query("select from_state,to_state,occurred_at,reason from job_history "
                     + "where job_id=? order by id", (rs, n) -> {
                         Map<String, Object> item = new LinkedHashMap<>();

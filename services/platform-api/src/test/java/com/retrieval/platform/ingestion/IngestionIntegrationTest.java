@@ -270,6 +270,28 @@ class IngestionIntegrationTest {
     }
 
     @Test
+    void statusReturnsLeaseAndWorkerRetryFields() throws Exception {
+        JsonNode accepted = create("status-fields", DOCUMENT);
+        UUID jobId = UUID.fromString(accepted.path("jobId").asText());
+        UUID documentId = UUID.fromString(accepted.path("documentId").asText());
+        db.update("""
+                UPDATE ingestion_jobs SET state='PROCESSING', attempt=2,
+                       lease_owner='worker-a', lease_token=?, lease_expires_at=now()+interval '30 seconds',
+                       next_attempt_at=now()+interval '5 seconds', last_error_message='lease warning'
+                WHERE id=?
+                """, UUID.randomUUID(), jobId);
+
+        mvc.perform(get("/api/v1/documents/{id}/status", documentId).with(read()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.documentId").value(documentId.toString()))
+                .andExpect(jsonPath("$.jobId").value(jobId.toString()))
+                .andExpect(jsonPath("$.attempt").value(2))
+                .andExpect(jsonPath("$.leaseExpiresAt").isNotEmpty())
+                .andExpect(jsonPath("$.retryAt").isNotEmpty())
+                .andExpect(jsonPath("$.lastError").value("lease warning"));
+    }
+
+    @Test
     void bulkReplayIsAtomicAndConflictingPayloadIsRejected() throws Exception {
         String bulk = "{\"documents\":[" + DOCUMENT + "," + SECOND_DOCUMENT + "],\"continueOnError\":false}";
         String result = mvc.perform(post("/api/v1/documents/bulk").with(write()).header("Idempotency-Key", "bulk")
@@ -462,6 +484,31 @@ class IngestionIntegrationTest {
         controlPlane.recoverExpiredLeases();
         assertThat(controlPlane.replay(jobId, "integration-admin").get("eventId"))
                 .isEqualTo(replay.get("eventId"));
+    }
+
+    @Test
+    void unmatchedControlEventDoesNotPoisonLaterValidRedelivery() throws Exception {
+        JsonNode accepted = create("control-unmatched-replay", DOCUMENT);
+        UUID jobId = UUID.fromString(accepted.path("jobId").asText());
+        UUID documentId = UUID.fromString(accepted.path("documentId").asText());
+        UUID eventId = UUID.randomUUID();
+        String completion = """
+                {"schemaVersion":"1.0","eventId":"%s","eventType":"DocumentProcessingCompleted",
+                 "documentId":"%s","documentVersion":1,"jobId":"%s","jobAttempt":2,
+                 "payload":{"operation":"UPSERT"}}
+                """.formatted(eventId, documentId, jobId);
+
+        db.update("UPDATE ingestion_jobs SET state='QUEUED', attempt=1 WHERE id=?", jobId);
+        controlPlane.processingCompleted(completion);
+        assertThat(db.queryForObject("select count(*) from control_event_receipts where event_id=?",
+                Integer.class, eventId)).isZero();
+
+        db.update("UPDATE ingestion_jobs SET state='PROCESSING', attempt=2 WHERE id=?", jobId);
+        controlPlane.processingCompleted(completion);
+        assertThat(db.queryForObject("select state from ingestion_jobs where id=?", String.class, jobId))
+                .isEqualTo("INDEXING");
+        assertThat(db.queryForObject("select count(*) from control_event_receipts where event_id=?",
+                Integer.class, eventId)).isEqualTo(1);
     }
 
     @Test

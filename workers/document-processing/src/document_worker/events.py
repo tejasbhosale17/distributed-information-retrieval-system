@@ -82,6 +82,12 @@ class IngestionEvent:
             original_envelope=envelope,
         )
 
+    def processing_completion_id(self, job_attempt: int) -> str:
+        output_name = "DocumentProcessingCompleted"
+        if job_attempt != 1:
+            output_name += f":{job_attempt}"
+        return str(uuid.uuid5(self.event_id, output_name))
+
     def completed_envelope(
         self,
         *,
@@ -98,10 +104,7 @@ class IngestionEvent:
         job_attempt: int = 1,
     ) -> dict[str, Any]:
         # Preserve the existing first-attempt ID while fencing later lease claims.
-        output_name = "DocumentProcessingCompleted"
-        if job_attempt != 1:
-            output_name += f":{job_attempt}"
-        output_id = uuid.uuid5(self.event_id, output_name)
+        output_id = uuid.UUID(self.processing_completion_id(job_attempt))
         payload = {
             "chunkCount": len(chunk_ids),
             "exactDuplicate": exact_duplicate,

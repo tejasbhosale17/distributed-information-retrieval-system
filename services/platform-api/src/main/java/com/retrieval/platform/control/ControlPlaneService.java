@@ -463,7 +463,6 @@ public class ControlPlaneService {
         int version = positiveInt(event, "documentVersion");
         int attempt = event.path("jobAttempt").isIntegralNumber() ? event.path("jobAttempt").asInt() : 1;
         if (attempt < 1) throw invalid("Invalid job attempt in event");
-        if (!receipt("platform-control-plane-v1", eventId)) return;
         String target = "PROCESSING_COMPLETED".equals(kind) ? INDEXING : "COMPLETED";
         List<String> allowed = "PROCESSING_COMPLETED".equals(kind)
                 ? List.of("PROCESSING", "INDEXING") : List.of("PROCESSING", "INDEXING");
@@ -474,6 +473,7 @@ public class ControlPlaneService {
                     .addKeyValue("eventType", kind).log("Ignored stale or unmatched control event");
             return;
         }
+        if (!receipt("platform-control-plane-v1", eventId)) return;
         if (target.equals(current)) return;
         int changed = db.update("""
                 UPDATE ingestion_jobs SET state=?, lease_owner=NULL, lease_token=NULL,

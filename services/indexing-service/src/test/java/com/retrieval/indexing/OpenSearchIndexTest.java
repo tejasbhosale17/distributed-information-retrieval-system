@@ -46,8 +46,20 @@ class OpenSearchIndexTest {
         index.write("id", 17, mapper.createObjectNode().put("deleted", true));
         String[] lines = requestBody.get().split("\n");
         assertThat(mapper.readTree(lines[0]).path("index").path("_index").asText()).isEqualTo("documents-write");
-        assertThat(mapper.readTree(lines[0]).path("index").path("version").asLong()).isEqualTo(17);
+        assertThat(mapper.readTree(lines[0]).path("index").path("version").asLong()).isEqualTo(337);
         assertThat(mapper.readTree(lines[0]).path("index").path("version_type").asText()).isEqualTo("external");
+    }
+
+    @Test
+    void encodesAttemptIntoExternalVersionToFenceStaleSameVersionWrites() throws Exception {
+        response.set("{\"errors\":false,\"items\":[{\"index\":{\"_id\":\"id\",\"status\":201}}]}");
+        index.write("id", 2, mapper.createObjectNode());
+        long attemptOne = mapper.readTree(requestBody.get().split("\n")[0]).path("index").path("version").asLong();
+        var attemptTwo = new OpenSearchIndex.Document("id", 2, 2, mapper.createObjectNode());
+        index.writeBatch(java.util.List.of(attemptTwo));
+        long attemptTwoVersion = mapper.readTree(requestBody.get().split("\n")[0]).path("index").path("version").asLong();
+        assertThat(attemptTwoVersion).isGreaterThan(attemptOne);
+        assertThat(attemptTwoVersion).isEqualTo(23);
     }
 
     @Test

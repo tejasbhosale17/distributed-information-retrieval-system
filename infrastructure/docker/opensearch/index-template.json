@@ -42,6 +42,7 @@
         "embeddingModel": { "type": "keyword" },
         "embeddingModelRevision": { "type": "keyword" },
         "embeddingDimension": { "type": "integer" },
+        "jobAttempt": { "type": "integer" },
         "content": {
           "type": "text",
           "analyzer": "standard_multilingual",
