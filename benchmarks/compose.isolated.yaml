@@ -1,0 +1,21 @@
+networks:
+  retrieval-net:
+    name: "${BENCHMARK_NAMESPACE:?Set a unique BENCHMARK_NAMESPACE}-network"
+
+volumes:
+  postgres-data:
+    name: "${BENCHMARK_NAMESPACE:?Set a unique BENCHMARK_NAMESPACE}-postgres"
+  kafka-data:
+    name: "${BENCHMARK_NAMESPACE:?Set a unique BENCHMARK_NAMESPACE}-kafka"
+  opensearch-data:
+    name: "${BENCHMARK_NAMESPACE:?Set a unique BENCHMARK_NAMESPACE}-opensearch"
+  redis-data:
+    name: "${BENCHMARK_NAMESPACE:?Set a unique BENCHMARK_NAMESPACE}-redis"
+  minio-data:
+    name: "${BENCHMARK_NAMESPACE:?Set a unique BENCHMARK_NAMESPACE}-minio"
+  embedding-model-cache:
+    name: "${BENCHMARK_NAMESPACE:?Set a unique BENCHMARK_NAMESPACE}-models"
+  prometheus-data:
+    name: "${BENCHMARK_NAMESPACE:?Set a unique BENCHMARK_NAMESPACE}-prometheus"
+  grafana-data:
+    name: "${BENCHMARK_NAMESPACE:?Set a unique BENCHMARK_NAMESPACE}-grafana"

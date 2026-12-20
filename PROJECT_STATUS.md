@@ -18,12 +18,14 @@ perform physical generation creation or alias switching. Phase 2 remains
 **in progress** for URL ingestion and distributed rate limiting; phase 3
 remains **in progress** for controlled v1-to-v2 alias migration. Phases 4 and 5
 have working keyword, semantic and hybrid retrieval, including a verified live
-pipeline. Phase 5 remains **in progress** pending relevance evaluation and
-benchmark fixtures. The optional RAG service is implemented independently of
+pipeline. Phase 5 remains **in progress** pending live-platform relevance evaluation and
+benchmarking. The optional RAG service is implemented independently of
 search; live validation with an actual LLM provider remains outstanding.
 Optional local Prometheus/Grafana monitoring is implemented, but phase 8 remains
 in progress because the local Kubernetes manifests have not been deployed and
 end-to-end dashboard validation and production deployment are incomplete.
+Phase 9 is in progress: a BEIR benchmark harness and standalone educational
+BM25 smoke are available, but the live distributed comparisons remain unrun.
 
 ## Phase status
 
@@ -37,7 +39,7 @@ end-to-end dashboard validation and production deployment are incomplete.
 | 6. Control plane and reliability | In progress | Durable job observers, lease fencing/recovery, replay, DLT inspection, reindex, reconciliation, pause/resume and stats implemented; outage/concurrency/shutdown fault matrix remains incomplete |
 | 7. Optional RAG | In progress | Answer API, authenticated hybrid retrieval and citation validation implemented; live model integration and retrieval/answer quality evaluation remain outstanding |
 | 8. Observability and deployment | In progress | Local metrics, dashboards, Kind manifests and CI configured; Kubernetes runtime validation and production deployment remain |
-| 9. Benchmarking | Not started | No performance or quality results claimed |
+| 9. Benchmarking | In progress | SciFact educational-library smoke measured; live platform, scaling, cache, failure and 100k comparisons remain unavailable |
 
 ## Implemented ingestion capabilities
 
@@ -215,6 +217,30 @@ end-to-end dashboard validation and production deployment are incomplete.
 - No Kubernetes cluster was available: none of these manifests, probes,
   storage, monitoring panels or end-to-end flows has been deployed or verified
   in Kubernetes. AWS/EKS deployment is neither provided nor tested.
+
+## Benchmarking
+
+- `benchmarks/benchmark.py` loads BEIR test judgments, selects reproducible
+  samples, submits documents, waits for index visibility, exercises all three
+  search modes twice, records cache outcomes and computes ranking metrics.
+  Isolated Compose naming and opt-in worker termination are provided; worker
+  counts and indexer batch sizes remain operator-declared, not verified.
+- The real SciFact smoke used 250 sampled documents and 15 eligible queries.
+  The standalone educational Java BM25 library indexed and searched this sample;
+  its timings and relevance scores are in `BENCHMARK_REPORT.md` and the raw
+  JSON. It is not the OpenSearch-backed service and is not a platform benchmark.
+- The platform, search, OpenSearch and embedding endpoints were unavailable;
+  no token was configured. The benchmark profile's aggregate memory limits
+  exceed the local Docker allocation, and only about 2.2 GB host memory was
+  available at the final preflight. Existing shared infrastructure was left
+  untouched. Platform ingestion throughput, indexing, cached/uncached search,
+  BM25/semantic/hybrid comparison, worker scaling, batch sizing and failure
+  recovery have **not** been measured. No 100,000-document run was attempted.
+- Nine harness tests passed, including mocked API integration and a real
+  educational-library fixture. The isolated benchmark Compose configuration
+  and CI workflow lint passed. Existing `opensearch-init` creates an
+  incompatible unfiltered alias; benchmark instructions instead let the
+  indexer initialize a fresh index.
 
 ## Reliability audit results
 
@@ -578,3 +604,13 @@ requests, validation commands and operator recovery procedures.
   lock files.
 - `.github/workflows/ci.yml`, `docs/infrastructure/kubernetes-local.md`,
   `ARCHITECTURE.md` and `PROJECT_STATUS.md`.
+
+## Files created or modified for benchmarking
+
+- `benchmarks/benchmark.py`, `benchmarks/LibrarySmoke.java`,
+  `benchmarks/test_benchmark.py`, `benchmarks/compose.isolated.yaml` and
+  `benchmarks/README.md`.
+- `benchmarks/results/` contains actual preflight and educational-library raw
+  results and charts. `BENCHMARK_REPORT.md` summarizes the final smoke run.
+- `.github/workflows/ci.yml` and `PROJECT_STATUS.md` were updated. The
+  downloaded dataset remains in the existing ignored downloads directory.
