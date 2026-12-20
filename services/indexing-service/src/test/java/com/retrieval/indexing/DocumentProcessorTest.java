@@ -180,6 +180,23 @@ class DocumentProcessorTest {
     }
 
     @Test
+    void completionPublicationFailureIdentifiesFailedRecordInBatch() throws Exception {
+        var records = List.of(new ConsumerRecord<>("topic", 0, 0, ID, event.toString()),
+                new ConsumerRecord<>("topic", 0, 1, ID, event.toString()),
+                new ConsumerRecord<>("topic", 0, 2, ID, event.toString()));
+        doNothing().doThrow(new IllegalStateException("completion broker unavailable"))
+                .when(completionPublisher).publish(any(JsonNode.class), any(OpenSearchIndex.Document.class));
+
+        assertThatThrownBy(() -> processor.consume(records, acknowledgment))
+                .isInstanceOfSatisfying(
+                        org.springframework.kafka.listener.BatchListenerFailedException.class,
+                        failure -> assertThat(failure.getIndex()).isEqualTo(1))
+                .hasRootCauseMessage("completion broker unavailable");
+        verify(completionPublisher, times(2)).publish(any(JsonNode.class), any(OpenSearchIndex.Document.class));
+        verifyNoInteractions(acknowledgment);
+    }
+
+    @Test
     void writesValidPrefixBeforeReportingPreparationFailure() throws Exception {
         var records = List.of(new ConsumerRecord<>("topic", 0, 0, ID, event.toString()),
                 new ConsumerRecord<>("topic", 0, 1, ID, "invalid-json"));

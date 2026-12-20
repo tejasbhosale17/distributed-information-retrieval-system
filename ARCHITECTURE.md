@@ -344,7 +344,10 @@ Kafka exporter independently of the application. The benchmark profile raises
 infrastructure resource limits; it does not automatically start monitoring.
 Java metrics endpoints are opt-in, while Python endpoints are network-isolated.
 See `docs/infrastructure/observability.md` for scrape topology, bounded labels
-and limitations. Kubernetes manifests come after Compose is validated.
+and limitations. Local Kind Kustomize manifests co-locate components that
+require loopback-only plaintext dependencies; this is a single-replica
+development topology, not a production or EKS deployment. See
+`docs/infrastructure/kubernetes-local.md` for its security and scaling limits.
 
 Baseline laptop limits: 6–8 CPU cores, 16 GB RAM. OpenSearch and ML model startup should be the first resources reduced in low-memory mode.
 

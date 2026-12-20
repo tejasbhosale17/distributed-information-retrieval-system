@@ -173,7 +173,9 @@ details; `dead_letter_events`, `control_event_receipts`, `pipeline_control`,
 `reconciliation_runs` and `reconciliation_items`. `V4` adds
 `ingestion_jobs.replayed_by_job_id` to make failed-job replay single-create
 under repeated operator requests. Indexer DLT safe failure metadata is stored
-with the original event, keyed by source topic and event ID.
+with the original event. `V5` adds `job_attempt` and changes DLT deduplication
+to `(source_topic, event_id, job_attempt)`; existing event payloads are
+backfilled, with 0 reserved for missing or invalid attempt information.
 
 ### `idempotency_requests`
 

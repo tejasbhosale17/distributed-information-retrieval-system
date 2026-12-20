@@ -23,12 +23,14 @@ import org.apache.kafka.common.header.Header;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataAccessException;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
 public class ControlPlaneService {
@@ -37,11 +39,13 @@ public class ControlPlaneService {
     private final JdbcTemplate db;
     private final ObjectMapper json;
     private final String indexName;
+    private final TransactionTemplate transactions;
 
-    public ControlPlaneService(JdbcTemplate db, ObjectMapper json,
+    public ControlPlaneService(JdbcTemplate db, ObjectMapper json, TransactionTemplate transactions,
             @Value("${control-plane.index-name:documents-indexer-v2}") String indexName) {
         this.db = db;
         this.json = json;
+        this.transactions = transactions;
         this.indexName = indexName;
     }
 
@@ -257,37 +261,51 @@ public class ControlPlaneService {
             throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "OPENSEARCH_UNAVAILABLE",
                     "OpenSearch reconciliation dependency failed", true);
         }
-        int queued = 0;
-        int stale = 0;
-        for (Document document : documents) {
-            Long indexedVersion = indexed.get(document.id());
-            String action;
-            UUID jobId = null;
-            boolean missing = indexedVersion == null && document.deletedAt() == null;
-            boolean behind = indexedVersion != null && indexedVersion < document.version();
-            boolean unexpectedDeleted = indexedVersion != null && document.deletedAt() != null;
-            if (missing || behind || unexpectedDeleted) {
-                String operation = document.deletedAt() == null ? "REINDEX" : "DELETE";
-                jobId = queueReindexJob(document, operation, principal);
-                action = "REINDEX_QUEUED";
-                queued++;
-            } else if (indexedVersion != null && indexedVersion > document.version()) {
-                action = "INDEX_VERSION_AHEAD";
-                stale++;
-            } else {
-                action = "CONSISTENT";
+        try {
+            return transactions.execute(status -> {
+                int queued = 0;
+                int stale = 0;
+                for (Document document : documents) {
+                    Long indexedVersion = indexed.get(document.id());
+                    String action;
+                    UUID jobId = null;
+                    boolean missing = indexedVersion == null && document.deletedAt() == null;
+                    boolean behind = indexedVersion != null && indexedVersion < document.version();
+                    boolean unexpectedDeleted = indexedVersion != null && document.deletedAt() != null;
+                    if (missing || behind || unexpectedDeleted) {
+                        String operation = document.deletedAt() == null ? "REINDEX" : "DELETE";
+                        jobId = queueReindexJob(document, operation, principal);
+                        action = "REINDEX_QUEUED";
+                        queued++;
+                    } else if (indexedVersion != null && indexedVersion > document.version()) {
+                        action = "INDEX_VERSION_AHEAD";
+                        stale++;
+                    } else {
+                        action = "CONSISTENT";
+                    }
+                    db.update("""
+                            INSERT INTO reconciliation_items(run_id, document_id, canonical_version, indexed_version, action, job_id)
+                            VALUES (?, ?, ?, ?, ?, ?)
+                            """, runId, document.id(), document.version(), indexedVersion, action, jobId);
+                }
+                db.update("""
+                        UPDATE reconciliation_runs SET state='COMPLETED', scanned=?, requeued=?, stale_indexed=?,
+                               completed_at=now() WHERE id=?
+                        """, documents.size(), queued, stale, runId);
+                return Map.<String, Object>of("runId", runId, "state", "COMPLETED", "indexName", indexName,
+                        "scanned", documents.size(), "requeued", queued, "indexVersionAhead", stale);
+            });
+        } catch (DataAccessException failure) {
+            try {
+                db.update("""
+                        UPDATE reconciliation_runs SET state='FAILED', failed=?, completed_at=now(),
+                               error_code='DATABASE_ERROR' WHERE id=?
+                        """, documents.size(), runId);
+            } catch (DataAccessException markingFailure) {
+                failure.addSuppressed(markingFailure);
             }
-            db.update("""
-                    INSERT INTO reconciliation_items(run_id, document_id, canonical_version, indexed_version, action, job_id)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                    """, runId, document.id(), document.version(), indexedVersion, action, jobId);
+            throw failure;
         }
-        db.update("""
-                UPDATE reconciliation_runs SET state='COMPLETED', scanned=?, requeued=?, stale_indexed=?,
-                       completed_at=now() WHERE id=?
-                """, documents.size(), queued, stale, runId);
-        return Map.of("runId", runId, "state", "COMPLETED", "indexName", indexName,
-                "scanned", documents.size(), "requeued", queued, "indexVersionAhead", stale);
     }
 
     @Transactional(readOnly = true)
@@ -469,14 +487,16 @@ public class ControlPlaneService {
                 ? failure.path("message").asText("Event sent to dead letter") : headerMessage, 1000);
         int attempt = parseNonNegative(headerAttempt,
                 Math.max(0, failure.path("attempt").asInt(0)));
-        Integer jobAttempt = event.path("jobAttempt").canConvertToInt()
+        Integer jobAttempt = event.path("jobAttempt").isIntegralNumber() && event.path("jobAttempt").canConvertToInt()
                 ? event.path("jobAttempt").asInt() : null;
+        if (jobAttempt != null && jobAttempt < 1) jobAttempt = null;
         int inserted = db.update("""
                 INSERT INTO dead_letter_events(source_topic,event_id,job_id,document_id,document_version,
-                                               failure_code,failure_message,attempt,payload)
-                VALUES (?,?,?,?,?,?,?,?,cast(? as jsonb))
-                ON CONFLICT (source_topic,event_id) DO NOTHING
-                """, topic, eventId, jobId, documentId, version, code, message, attempt, payload);
+                                               failure_code,failure_message,attempt,payload,job_attempt)
+                VALUES (?,?,?,?,?,?,?,?,cast(? as jsonb),?)
+                ON CONFLICT (source_topic,event_id,job_attempt) DO NOTHING
+                """, topic, eventId, jobId, documentId, version, code, message, attempt, payload,
+                jobAttempt == null ? 0 : jobAttempt);
         if (inserted == 0) return;
         if (jobId != null) {
             var current = db.query("SELECT state, attempt FROM ingestion_jobs WHERE id=? FOR UPDATE",

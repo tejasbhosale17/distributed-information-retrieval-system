@@ -10,9 +10,10 @@ are implemented. The control plane now tracks job transitions through indexing,
 recovers expired worker leases, supports failed-job replay, DLT inspection,
 current-index reprocessing, bounded reconciliation, pause/resume and operational
 statistics. Phase 6 remains **in progress**: real PostgreSQL outage injection,
-live OpenSearch outage/recovery, direct Python-store concurrent claim testing
-and graceful-shutdown verification remain. A PostgreSQL row-lock claim race is
-covered separately with Testcontainers. Reindexing intentionally targets the current active index and does not
+indexing-stage lost-completion recovery, cross-store stale-attempt fencing and
+graceful-shutdown verification remain. The live pipeline exercises concurrent
+Python-store claims, a forcibly terminated worker, manually expired leases,
+and single-node Kafka, OpenSearch and Redis outages. Reindexing intentionally targets the current active index and does not
 perform physical generation creation or alias switching. Phase 2 remains
 **in progress** for URL ingestion and distributed rate limiting; phase 3
 remains **in progress** for controlled v1-to-v2 alias migration. Phases 4 and 5
@@ -21,7 +22,8 @@ pipeline. Phase 5 remains **in progress** pending relevance evaluation and
 benchmark fixtures. The optional RAG service is implemented independently of
 search; live validation with an actual LLM provider remains outstanding.
 Optional local Prometheus/Grafana monitoring is implemented, but phase 8 remains
-in progress because end-to-end dashboard validation and deployment are incomplete.
+in progress because the local Kubernetes manifests have not been deployed and
+end-to-end dashboard validation and production deployment are incomplete.
 
 ## Phase status
 
@@ -34,7 +36,7 @@ in progress because end-to-end dashboard validation and deployment are incomplet
 | 5. Semantic and hybrid retrieval | In progress | Semantic/hybrid APIs, RRF, scoped Redis cache and end-to-end pipeline verified; ground-truth quality evaluation remains outstanding |
 | 6. Control plane and reliability | In progress | Durable job observers, lease fencing/recovery, replay, DLT inspection, reindex, reconciliation, pause/resume and stats implemented; outage/concurrency/shutdown fault matrix remains incomplete |
 | 7. Optional RAG | In progress | Answer API, authenticated hybrid retrieval and citation validation implemented; live model integration and retrieval/answer quality evaluation remain outstanding |
-| 8. Observability and deployment | In progress | Local metrics and five dashboards implemented; full live application dashboard validation and Kubernetes deployment remain |
+| 8. Observability and deployment | In progress | Local metrics, dashboards, Kind manifests and CI configured; Kubernetes runtime validation and production deployment remain |
 | 9. Benchmarking | Not started | No performance or quality results claimed |
 
 ## Implemented ingestion capabilities
@@ -164,6 +166,12 @@ in progress because end-to-end dashboard validation and deployment are incomplet
 - Indexer retries use bounded exponential backoff; DLT sends must be confirmed.
   Index DLT failure headers are persisted by the control plane. End-to-end
   delivery remains at least once, not exactly once.
+- Processing completion IDs are deterministic per source event and job
+  attempt; worker DLT deduplication also includes the attempt. Reconciliation
+  commits queued jobs, history and outbox records atomically. Partial index
+  completion-publication failures identify the failed Kafka batch record.
+- Search caps OpenSearch response bodies at 128 MiB and applies its request
+  deadline to body receipt, cancelling a stalled response.
 
 ## Implemented optional RAG
 
@@ -193,14 +201,94 @@ in progress because end-to-end dashboard validation and deployment are incomplet
   Grafana's local password must be replaced. Setup, metric semantics and
   known limitations are in `docs/infrastructure/observability.md`.
 
-## Validation results
+## Local Kubernetes and CI
 
+- Kind Kustomize manifests provide single-replica local dependencies, PVCs,
+  configuration, Secret references, probes and resource bounds. The Java
+  services, worker, embeddings, Redis and OpenSearch share a Pod to preserve
+  existing loopback-only plaintext restrictions. Independent scaling is not
+  supported in this local topology.
+- Optional RAG and observability overlays, Java/RAG Dockerfiles, pinned Python
+  runtime/test dependency locks and GitHub Actions checks are provided. The
+  CI scans dependency vulnerabilities and reports failures rather than
+  ignoring them. See `docs/infrastructure/kubernetes-local.md`.
+- No Kubernetes cluster was available: none of these manifests, probes,
+  storage, monitoring panels or end-to-end flows has been deployed or verified
+  in Kubernetes. AWS/EKS deployment is neither provided nor tested.
+
+## Reliability audit results
+
+- The complete Java reactor with the end-to-end profile ran **91 passed,
+  1 failed, 4 skipped**. The failure was a Windows quoting error in the new
+  Python-claim test harness, not a passing pipeline result. After correcting
+  the harness, the complete live pipeline test was rerun: **1 passed,
+  0 failed, 0 skipped**. The four reactor skips require externally configured
+  Kafka/OpenSearch endpoints; the container-backed equivalents executed.
+  The combined final results are **92 distinct tests passed, 0 remaining
+  failures, 4 skipped**; this combines the reactor run and the corrected
+  pipeline rerun rather than claiming a single all-green reactor execution.
+- The worker suite ran **39 passed, 0 failed, 1 skipped**. The skip is the
+  separately configured authenticated platform API integration.
+- Reproduced and fixed attempt-colliding processing completion IDs and DLT
+  deduplication, non-atomic reconciliation job/outbox writes, unidentified
+  mid-batch index-completion publication failures, and OpenSearch responses
+  that could stall beyond the configured deadline. Each has regression
+  coverage. Search also rejects oversized OpenSearch response bodies.
+- Live Testcontainers scenarios include ingestion, duplicate and stale event
+  replay, update/delete, keyword/semantic/hybrid search, worker termination,
+  forced lease expiry, actual Python `PostgresStore` concurrent claims and
+  stale-token rejection, Kafka outbox recovery, OpenSearch recovery and Redis
+  cache bypass. The lease race uses Python threads, not concurrent Kafka
+  worker processes. Leases are expired manually, and outages affect
+  disposable single-node services. Partial bulk and DLT failure cases also
+  run in indexer tests with mocked OpenSearch or Kafka container dependencies.
+- PostgreSQL network outage, natural clock-driven lease expiry, multi-node
+  failover, graceful shutdown, and stale in-flight S3/Kafka effects across
+  lease attempts were not verified. See **Limitations and recovery** below;
+  no end-to-end exactly-once or complete stale-worker fencing is claimed.
+
+Run the Java reactor and live profile using `tests/indexing-e2e/README.md`;
+to execute all reactor tests, replace its selective Maven arguments with
+`.\mvnw.cmd -Pindexing-e2e clean verify -B -ntp`. Run worker tests with
+`Set-Location workers\document-processing; .\.venv\Scripts\python.exe -m pytest -q`.
+The end-to-end profile requires Docker, the Python worker environment and a
+ready local embedding service as described in that README.
+
+Files changed for this audit: `workers/document-processing/src/document_worker/events.py`
+and `tests/unit/test_pipeline.py`; `services/indexing-service/` processor and
+processor test; `services/platform-api/` control-plane service, integration
+test and `V5__dead_letter_job_attempt.sql`; `services/search-service/`
+OpenSearch and embedding clients, new `LimitedBodySubscriber.java`, client
+test and README; `tests/indexing-e2e/` test and README;
+`docs/architecture/kafka-topics.md`, `docs/architecture/database-schema.md`,
+`docs/infrastructure/control-plane.md` and `PROJECT_STATUS.md`.
+
+## Earlier validation results
+
+- Kubernetes local, RAG and observability overlays rendered and passed strict
+  kubeconform validation for Kubernetes 1.30; their Prometheus configuration
+  passed `promtool`. This is schema validation, not a runtime deployment.
+- All six application images built; Java archives and Python imports were
+  checked. Actionlint passed, and a clean Docker build generated the aggregate
+  Maven SBOM. The workflow itself has not run on GitHub Actions.
+- The complete Java reactor passed with **90 tests, 0 failures, 4 skipped**,
+  using a digest-pinned Chainguard MinIO image and the Docker API compatibility
+  setting. The default legacy MinIO test image could not be pulled; CI uses
+  the verified alternative. Worker Pytest passed **38**, skipped **1**;
+  RAG passed **25** with one dependency deprecation warning. The locked
+  embedding suite passed **5**, skipped **1**; an offline model inference
+  generated a real 384-dimensional vector.
+- Dependency audits reported **8 advisories** in the RAG CI lock, **71** in
+  the worker CI lock, **34** in the embedding CI lock (OSV), and
+  **60 high/critical findings** in the aggregate Java SBOM. These CI checks
+  are expected to fail until remediated. A separate Java
+  image scan timed out downloading databases and is not reported as passing.
 - Observability checks: worker **38 passed, 1 skipped**, RAG **25 passed**
   (one dependency deprecation warning), and embedding API **5 passed,
   1 skipped** using final source in a container. Focused Java tests passed:
   platform **9**, search **16**, and indexer management/processor/Kafka
-  tests **13**. The latest full Maven attempt was blocked by the local Docker
-  API/Testcontainers compatibility issue; it is not a full-suite success.
+  tests **13**. An earlier full Maven attempt was blocked by the local Docker
+  API/Testcontainers compatibility issue, before the successful run above.
 - All Compose profiles passed configuration validation; `promtool` accepted
   the Prometheus configuration and Grafana provisioned five dashboards. An
   isolated Kafka smoke workload produced five records and committed one:
@@ -297,6 +385,11 @@ in progress because end-to-end dashboard validation and deployment are incomplet
   returns the existing replay job. Reindex and reconcile are repeatable
   operations without request-key idempotency; DLT raw payloads are retained in
   PostgreSQL but the list endpoint exposes only bounded metadata.
+- Processing completion clears the worker lease on entry to `INDEXING`; there
+  is no indexing deadline or automatic recovery if completion or DLT is
+  permanently lost. Such jobs may remain `INDEXING` indefinitely. Observer
+  receipts are inserted before state matching; unmatched events are not
+  reconsidered on redelivery with the same event ID.
 - Reconciliation examines only a bounded PostgreSQL document page through the
   configured read alias. It queues missing/behind live versions and reports an
   index version ahead of PostgreSQL; it does not enumerate OpenSearch-only
@@ -304,11 +397,17 @@ in progress because end-to-end dashboard validation and deployment are incomplet
   index. A two-phase generation build and alias switch remain out of scope.
 - Worker leases fence PostgreSQL receipt/fingerprint writes, but cannot fence
   an S3 artifact write or Kafka publish already in flight after lease loss.
-  Those side effects are idempotent/versioned or may leave an orphan artifact.
-  The Testcontainers suite verifies one winner under concurrent PostgreSQL
-  row-lock claims, but does not invoke Python `PostgresStore` concurrently.
-  Real PostgreSQL outage injection, hard worker termination and full
-  graceful-shutdown behavior still need dedicated fault-injection tests.
+  Attempts for the same input share an artifact key, so an in-flight stale
+  write can overwrite it. An in-flight stale completion can also reach the
+  indexer; external versioning does not distinguish attempts at the same
+  document version, for which the first index write wins. Full cross-store
+  stale-attempt fencing remains unresolved.
+  The live suite races two actual Python `PostgresStore` claims against
+  PostgreSQL and checks the old token after reclaim, but does not run two
+  concurrent Kafka worker processes. It kills a worker and forces its lease
+  to expire before recovery; it does not prove natural time-driven expiry.
+  Real PostgreSQL outage injection and full graceful-shutdown behavior remain
+  untested.
 - Indexer retries use bounded exponential backoff and confirmed DLT publishing;
   no circuit breaker is implemented. Completion events are synchronously
   published with a bounded wait. A timeout may leave an in-flight broker send,
@@ -356,8 +455,8 @@ in progress because end-to-end dashboard validation and deployment are incomplet
   scanning and production infrastructure hardening are not implemented.
 - Maven CLI is not on PATH; use the wrapper. Local Kafka is single-broker and
   OpenSearch is single-node, not a production or high-availability deployment.
-- Observability has no alert rules, TLS, long-term retention or Kubernetes
-  deployment. Custom Kafka consumer group names require updating the exporter
+- Observability has no alert rules, TLS, long-term retention or verified
+  Kubernetes deployment. Custom Kafka consumer group names require updating the exporter
   filter; low-traffic graphs may display no data until samples exist.
 
 ## Files created or modified for ingestion
@@ -471,3 +570,11 @@ requests, validation commands and operator recovery procedures.
 - `docs/infrastructure/observability.md`,
   `docs/infrastructure/local-development.md`, `ARCHITECTURE.md` and this file
   document setup, security and validation.
+
+## Files created or modified for Kubernetes and CI
+
+- `infrastructure/kubernetes/`, `infrastructure/docker/java/Dockerfile` and
+  `ai/rag-service/Dockerfile`; Python service Dockerfiles and Linux dependency
+  lock files.
+- `.github/workflows/ci.yml`, `docs/infrastructure/kubernetes-local.md`,
+  `ARCHITECTURE.md` and `PROJECT_STATUS.md`.

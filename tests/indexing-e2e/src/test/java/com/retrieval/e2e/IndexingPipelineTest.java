@@ -7,20 +7,25 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.retrieval.indexing.IndexingApplication;
 import com.retrieval.platform.PlatformApplication;
 import com.retrieval.search.SearchApplication;
+import com.sun.net.httpserver.HttpServer;
+import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.sql.DriverManager;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.CountDownLatch;
 import org.apache.kafka.clients.admin.AdminClient;
 import org.apache.kafka.clients.admin.AdminClientConfig;
 import org.apache.kafka.clients.admin.NewTopic;
@@ -50,6 +55,7 @@ import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.DockerClientFactory;
 import org.testcontainers.utility.DockerImageName;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
@@ -127,6 +133,8 @@ class IndexingPipelineTest {
             assertThat(cacheState).isIn("MISS", "BYPASS");
             assertThat(assertRetrievalMode(searchApi, id, "firstversionmarker", "HYBRID")).isEqualTo("HIT");
             ConsumerRecord<String, String> firstEvent = awaitEvent(events, id, 1, worker);
+            replayAndAwaitCommit(producer, firstEvent);
+            assertThat(readDocument(id).path("documentVersion").asInt()).isEqualTo(1);
 
             mutate("PUT", api + "/" + id, "1", document("secondversionmarker short document"));
             JsonNode updated = awaitDocument(id, 2, worker);
@@ -146,15 +154,216 @@ class IndexingPipelineTest {
             assertThat(readDocument(id).path("documentVersion").asInt()).isEqualTo(3);
             assertSearch(searchApi, id, "secondversionmarker", false);
             assertNoDeadLetters();
+
+            stopWorker(worker);
+            worker = null;
+            CountDownLatch embeddingStarted = new CountDownLatch(1);
+            CountDownLatch releaseEmbedding = new CountDownLatch(1);
+            HttpServer stalledEmbedding = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            stalledEmbedding.createContext("/", exchange -> {
+                embeddingStarted.countDown();
+                try {
+                    if (!releaseEmbedding.await(90, TimeUnit.SECONDS)) {
+                        exchange.sendResponseHeaders(504, -1);
+                    } else {
+                        exchange.sendResponseHeaders(503, -1);
+                    }
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                } finally {
+                    exchange.close();
+                }
+            });
+            stalledEmbedding.start();
+            try {
+                worker = startWorker("http://127.0.0.1:" + stalledEmbedding.getAddress().getPort());
+                JsonNode interrupted = mutate("POST", api, null, document("crashrecoverymarker test data"));
+                String interruptedJob = interrupted.path("jobId").asText();
+                String interruptedDocument = interrupted.path("documentId").asText();
+                assertThat(embeddingStarted.await(90, TimeUnit.SECONDS))
+                        .as("worker reached embedding while its lease was active").isTrue();
+                assertThat(jobAttempt(interruptedJob)).isEqualTo(1);
+                worker.destroyForcibly();
+                assertThat(worker.waitFor(10, TimeUnit.SECONDS)).isTrue();
+                worker = null;
+                expireLease(interruptedJob);
+                releaseEmbedding.countDown();
+                stalledEmbedding.stop(0);
+
+                worker = startWorker();
+                awaitDocument(interruptedDocument, 1, worker);
+                awaitJobCompleted(api, interruptedJob);
+                assertThat(jobAttempt(interruptedJob)).isGreaterThanOrEqualTo(2);
+                assertSearch(searchApi, interruptedDocument, "crashrecoverymarker", true);
+                assertNoDeadLetters();
+
+                REDIS.stop();
+                assertThat(assertRetrievalMode(searchApi, interruptedDocument, "crashrecoverymarker", "HYBRID"))
+                        .isEqualTo("BYPASS");
+
+                String kafkaDocument;
+                String kafkaJob;
+                DockerClientFactory.instance().client().pauseContainerCmd(KAFKA.getContainerId()).exec();
+                try {
+                    JsonNode queued = mutate("POST", api, null, document("kafkarecoverymarker test data"));
+                    kafkaDocument = queued.path("documentId").asText();
+                    kafkaJob = queued.path("jobId").asText();
+                    awaitFailedOutboxAttempt(kafkaJob);
+                } finally {
+                    DockerClientFactory.instance().client().unpauseContainerCmd(KAFKA.getContainerId()).exec();
+                }
+                awaitDocument(kafkaDocument, 1, worker);
+                awaitJobCompleted(api, kafkaJob);
+                assertSearch(searchApi, kafkaDocument, "kafkarecoverymarker", true);
+
+                String searchDocument;
+                String searchJob;
+                DockerClientFactory.instance().client().pauseContainerCmd(SEARCH.getContainerId()).exec();
+                try {
+                    JsonNode queued = mutate("POST", api, null, document("opensearchrecoverymarker test data"));
+                    searchDocument = queued.path("documentId").asText();
+                    searchJob = queued.path("jobId").asText();
+                    awaitEvent(events, searchDocument, 1, worker);
+                    HttpResponse<String> unavailable = request("POST", searchApi + "/keyword",
+                            "{\"query\":\"opensearchrecoverymarker\"}", true);
+                    assertThat(unavailable.statusCode()).as(unavailable.body()).isEqualTo(504);
+                    assertThat(JSON.readTree(unavailable.body()).path("error").path("retryable").asBoolean()).isTrue();
+                } finally {
+                    DockerClientFactory.instance().client().unpauseContainerCmd(SEARCH.getContainerId()).exec();
+                }
+                awaitDocument(searchDocument, 1, worker);
+                awaitJobCompleted(api, searchJob);
+                assertSearch(searchApi, searchDocument, "opensearchrecoverymarker", true);
+                assertNoDeadLetters();
+
+                stopWorker(worker);
+                worker = null;
+                JsonNode raced = mutate("POST", api, null, document("concurrentclaimmarker test data"));
+                String racedJob = raced.path("jobId").asText();
+                String racedDocument = raced.path("documentId").asText();
+                assertConcurrentPythonClaims(racedJob);
+                assertThat(jobAttempt(racedJob)).isEqualTo(2);
+                expireLease(racedJob);
+                worker = startWorker();
+                awaitDocument(racedDocument, 1, worker);
+                awaitJobCompleted(api, racedJob);
+                assertThat(jobAttempt(racedJob)).isGreaterThanOrEqualTo(3);
+                assertSearch(searchApi, racedDocument, "concurrentclaimmarker", true);
+                assertNoDeadLetters();
+            } finally {
+                releaseEmbedding.countDown();
+                stalledEmbedding.stop(0);
+            }
         } finally {
-            if (worker != null) {
-                worker.destroy();
+            stopWorker(worker);
+        }
+    }
+
+    private static void stopWorker(Process worker) throws InterruptedException {
+        if (worker != null && worker.isAlive()) {
+            worker.destroy();
+            if (!worker.waitFor(10, TimeUnit.SECONDS)) {
+                worker.destroyForcibly();
                 if (!worker.waitFor(10, TimeUnit.SECONDS)) {
-                    worker.destroyForcibly();
-                    worker.waitFor(10, TimeUnit.SECONDS);
+                    throw new IllegalStateException("Worker process did not terminate");
                 }
             }
         }
+    }
+
+    private static int jobAttempt(String jobId) throws Exception {
+        try (var connection = DriverManager.getConnection(
+                POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var statement = connection.prepareStatement("SELECT attempt FROM ingestion_jobs WHERE id=?")) {
+            statement.setObject(1, UUID.fromString(jobId));
+            try (var rows = statement.executeQuery()) {
+                if (!rows.next()) throw new IllegalStateException("Job not found: " + jobId);
+                return rows.getInt(1);
+            }
+        }
+    }
+
+    private static void expireLease(String jobId) throws Exception {
+        try (var connection = DriverManager.getConnection(
+                POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var statement = connection.prepareStatement("""
+                     UPDATE ingestion_jobs SET lease_expires_at=now()-interval '1 second'
+                     WHERE id=? AND state='PROCESSING'
+                     """)) {
+            statement.setObject(1, UUID.fromString(jobId));
+            assertThat(statement.executeUpdate()).as("expire the crashed worker's processing lease").isEqualTo(1);
+        }
+    }
+
+    private static void assertConcurrentPythonClaims(String jobId) throws Exception {
+        Path dir = workerDirectory();
+        String script = """
+                import os
+                import threading
+                from concurrent.futures import ThreadPoolExecutor
+                from uuid import UUID
+                import psycopg
+                from psycopg.conninfo import make_conninfo
+                from document_worker.store import PostgresStore
+                conninfo = make_conninfo(host=os.environ['DATABASE_HOST'], port=os.environ['DATABASE_PORT'],
+                    dbname=os.environ['DATABASE_NAME'], user=os.environ['DATABASE_USER'],
+                    password=os.environ['DATABASE_PASSWORD'])
+                job = UUID(os.environ['CLAIM_JOB_ID'])
+                store = PostgresStore(conninfo, 3)
+                barrier = threading.Barrier(2)
+                def claim(owner):
+                    barrier.wait(timeout=10)
+                    return store.claim_job(job, owner, 120)
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    claims = list(pool.map(claim, ['first', 'second']))
+                winners = [lease for lease in claims if lease is not None]
+                assert len(winners) == 1, f'expected one claim, got {len(winners)}'
+                old = winners[0]
+                with psycopg.connect(conninfo) as connection:
+                    connection.execute('UPDATE ingestion_jobs SET lease_expires_at=now()-make_interval(secs => 1) WHERE id=%s', (job,))
+                new = store.claim_job(job, 'replacement', 120)
+                assert new is not None and new.attempt == old.attempt + 1
+                assert not store.lease_is_current(job, old.token)
+                assert not store.renew_lease(job, old.token, 120)
+                assert store.lease_is_current(job, new.token)
+                """;
+        ProcessBuilder builder = new ProcessBuilder(workerExecutable(dir), "-c", script)
+                .directory(dir.toFile()).redirectErrorStream(true);
+        Map<String, String> env = builder.environment();
+        env.put("PYTHONPATH", dir.resolve("src").toString());
+        env.put("DATABASE_HOST", POSTGRES.getHost());
+        env.put("DATABASE_PORT", POSTGRES.getMappedPort(5432).toString());
+        env.put("DATABASE_NAME", POSTGRES.getDatabaseName());
+        env.put("DATABASE_USER", POSTGRES.getUsername());
+        env.put("DATABASE_PASSWORD", POSTGRES.getPassword());
+        env.put("CLAIM_JOB_ID", jobId);
+        Process process = builder.start();
+        if (!process.waitFor(30, TimeUnit.SECONDS)) {
+            process.destroyForcibly();
+            process.waitFor(10, TimeUnit.SECONDS);
+            throw new AssertionError("Concurrent Python claims did not finish");
+        }
+        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertThat(process.exitValue()).as("Python claim race: %s", output).isZero();
+    }
+
+    private static void awaitFailedOutboxAttempt(String jobId) throws Exception {
+        long end = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+        try (var connection = DriverManager.getConnection(
+                POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
+             var statement = connection.prepareStatement("""
+                     SELECT published_at IS NULL AND publish_attempt > 0
+                     FROM outbox_events WHERE job_id=?
+                     """)) {
+            statement.setObject(1, UUID.fromString(jobId));
+            while (System.nanoTime() < end) {
+                try (var rows = statement.executeQuery()) {
+                    if (rows.next() && rows.getBoolean(1)) return;
+                }
+                Thread.sleep(250);
+            }
+        }
+        throw new AssertionError("Outbox did not record a failed Kafka publication for job " + jobId);
     }
 
     private static void provision() throws Exception {
@@ -274,24 +483,16 @@ class IndexingPipelineTest {
     }
 
     private static Process startWorker() throws Exception {
-        Path root = Path.of("").toAbsolutePath();
-        while (root != null && !Files.isDirectory(root.resolve("workers").resolve("document-processing"))) {
-            root = root.getParent();
-        }
-        if (root == null) throw new IllegalStateException("Cannot locate worker directory");
-        Path dir = root.resolve("workers").resolve("document-processing");
-        String executable = System.getenv("PYTHON_EXECUTABLE");
-        if (executable == null || executable.isBlank()) {
-            Path venv = dir.resolve(".venv").resolve(System.getProperty("os.name").startsWith("Windows")
-                    ? "Scripts\\python.exe" : "bin/python");
-            if (!Files.isRegularFile(venv)) throw new IllegalStateException(
-                    "Set PYTHON_EXECUTABLE or create workers/document-processing/.venv with worker dependencies");
-            executable = venv.toString();
-        }
-        ProcessBuilder builder = new ProcessBuilder(executable, "-m", "document_worker")
+        return startWorker("http://127.0.0.1:18081");
+    }
+
+    private static Process startWorker(String embeddingUrl) throws Exception {
+        Path dir = workerDirectory();
+        Path root = dir.getParent().getParent();
+        ProcessBuilder builder = new ProcessBuilder(workerExecutable(dir), "-m", "document_worker")
                 .directory(dir.toFile()).redirectErrorStream(true)
-                .redirectOutput(root.resolve("tests").resolve("indexing-e2e").resolve("target")
-                        .resolve("worker-e2e.log").toFile());
+                .redirectOutput(ProcessBuilder.Redirect.appendTo(root.resolve("tests")
+                        .resolve("indexing-e2e").resolve("target").resolve("worker-e2e.log").toFile()));
         Map<String, String> env = builder.environment();
         env.put("PYTHONPATH", dir.resolve("src").toString());
         env.put("PYTHONUNBUFFERED", "1");
@@ -310,11 +511,32 @@ class IndexingPipelineTest {
         env.put("S3_REGION", "us-east-1");
         env.put("S3_ACCESS_KEY", USER);
         env.put("S3_SECRET_KEY", PASSWORD);
-        env.put("EMBEDDING_SERVICE_URL", "http://127.0.0.1:18081");
+        env.put("EMBEDDING_SERVICE_URL", embeddingUrl);
         env.put("EMBEDDING_DIMENSION", "384");
         env.put("WORKER_CHUNK_TOKENS", "8");
         env.put("WORKER_CHUNK_OVERLAP_TOKENS", "2");
         return builder.start();
+    }
+
+    private static Path workerDirectory() {
+        Path root = Path.of("").toAbsolutePath();
+        while (root != null && !Files.isDirectory(root.resolve("workers").resolve("document-processing"))) {
+            root = root.getParent();
+        }
+        if (root == null) throw new IllegalStateException("Cannot locate worker directory");
+        return root.resolve("workers").resolve("document-processing");
+    }
+
+    private static String workerExecutable(Path dir) {
+        String executable = System.getenv("PYTHON_EXECUTABLE");
+        if (executable == null || executable.isBlank()) {
+            Path venv = dir.resolve(".venv").resolve(System.getProperty("os.name").startsWith("Windows")
+                    ? "Scripts\\python.exe" : "bin/python");
+            if (!Files.isRegularFile(venv)) throw new IllegalStateException(
+                    "Set PYTHON_EXECUTABLE or create workers/document-processing/.venv with worker dependencies");
+            executable = venv.toString();
+        }
+        return executable;
     }
 
     private static String document(String text) throws Exception {

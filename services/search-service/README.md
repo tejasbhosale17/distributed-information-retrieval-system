@@ -29,7 +29,7 @@ control**. Secure the service's own inbound transport at the deployment edge.
 | `OPENSEARCH_URL` | `http://localhost:9200` | Plain HTTP only on literal loopback/localhost; remote requires HTTPS. No URL path, userinfo, query, or fragment. |
 | `OPENSEARCH_READ_ALIAS` | `documents-read` | Validated read alias; provision it using the indexing service. |
 | `OPENSEARCH_USERNAME`, `OPENSEARCH_PASSWORD` | empty | Both required for remote; optional as a pair for loopback. HTTPS uses JVM trust configuration. |
-| `OPENSEARCH_CONNECT_TIMEOUT`, `OPENSEARCH_REQUEST_TIMEOUT` | `3s`, `10s` | Positive Spring duration values. |
+| `OPENSEARCH_CONNECT_TIMEOUT`, `OPENSEARCH_REQUEST_TIMEOUT` | `3s`, `10s` | Positive Spring duration values; the request deadline includes response-body receipt. |
 | `SEARCH_TITLE_BOOST`, `SEARCH_CONTENT_BOOST` | `3.0`, `1.0` | Positive finite field boosts. |
 | `EMBEDDING_URL` | `http://localhost:8081` | Query embedding service origin. HTTP is allowed only on literal loopback/localhost; otherwise HTTPS. No userinfo, path, query or fragment. |
 | `EMBEDDING_MODEL` | `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` | Expected root document and query vector model ID. |
@@ -62,6 +62,11 @@ Never use an untrusted alias or configure the write alias here. The service
 always adds a `deleted=false` filter, but relies on the indexer and deployment
 to provision the correct read alias and enforce index access. HTTP redirects
 are disabled.
+
+OpenSearch responses are limited to 128 MiB. A response exceeding that limit
+is rejected as an unavailable dependency; a stalled response body is cancelled
+at the request deadline and reported as a timeout. These limits apply to
+keyword and semantic candidate retrieval as well as hybrid queries.
 
 ## API
 

@@ -19,7 +19,9 @@ The platform consumes processing-completed events and moves the current job to
 publishes `document.index.completed.v1`; the platform observer advances the
 matching attempt to `COMPLETED`. Event receipts make observer delivery
 idempotent. A DLT changes a job to `FAILED` only if its `jobAttempt` matches
-the current database attempt. Deleted documents have a completed tombstone
+the current database attempt. DLT deduplication includes the job attempt,
+including for worker DLTs that retain the original ingestion event ID.
+Deleted documents have a completed tombstone
 indexing job and document status `DELETED`.
 
 Expired `PROCESSING` leases are cleared and moved to `RETRY_WAIT` until the
@@ -27,9 +29,21 @@ attempt limit is reached, when the job becomes `FAILED`. The broker record is
 not committed before a successful completion or DLT path, so a redelivery
 claims a new token. A stale worker cannot persist receipt/fingerprint state
 after its lease is lost. S3 writes and Kafka sends already in flight cannot be
-cancelled by the fencing token; the artifact may be orphaned and delivery can
-duplicate. OpenSearch external document versions prevent older versions from
-overwriting newer documents.
+cancelled by the fencing token. Attempts for the same input currently share an
+artifact key, so an already-in-flight stale write can overwrite that artifact;
+an already-in-flight stale completion can also reach the indexer. OpenSearch
+external document versions prevent older document versions from overwriting
+newer ones, but do not distinguish attempts at the same document version:
+the first accepted same-version write wins. Thus stale cross-store side effects
+are not fully fenced and require investigation/reconciliation.
+
+On transition to `INDEXING`, the processing lease is cleared. There is
+currently no indexing-stage deadline or automatic recovery if a completion
+or DLT is permanently lost: such jobs can remain `INDEXING` indefinitely.
+Monitor job age, inspect Kafka and the index, and use an operator-directed
+reindex/reconciliation as appropriate; this does not automatically close the
+original job. Observer receipts are written before state/attempt matching, so
+an unmatched event is not reconsidered on redelivery with the same event ID.
 
 ## Operator endpoints
 
@@ -63,6 +77,11 @@ reconcile are intentionally repeatable and do not accept request idempotency
 keys. Reconciliation does not enumerate extra OpenSearch-only documents and
 currently has no cursor/offset parameter; it checks only the first bounded
 document page, so it is not a full-corpus audit.
+After the OpenSearch read, the reconciliation job, history, outbox records,
+items and completed run state are committed together in PostgreSQL. If a
+database write fails they roll back; the service attempts to mark the run
+failed separately. A database outage or process crash may still leave a run
+in `RUNNING` and requires operator inspection.
 
 Pause is durable and prevents workers from claiming new work; workers rewind
 fetched records rather than committing them. Already in-flight work may finish,
@@ -80,6 +99,7 @@ allows worker claims to proceed.
 | Completion publish timeout after index write | Input may be replayed; strict external versioning makes the index write safe | Allow retry; control observer deduplicates deterministic completion event IDs |
 | PostgreSQL unavailable | Platform/worker database operations fail; no cross-store exactly-once guarantee | Restore PostgreSQL before attempting replay or reprocessing |
 | OpenSearch unavailable during reconciliation | Run is marked failed and API returns retryable 503 | Restore OpenSearch and start a new bounded reconciliation |
+| Database write fails during reconciliation | Job and outbox writes roll back; marking the run failed is best effort | Restore PostgreSQL, inspect any `RUNNING` run, and retry |
 
 Kafka, PostgreSQL and OpenSearch do not share a transaction. The system
 provides at-least-once delivery with idempotent/version-fenced effects, not

@@ -14,11 +14,16 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 
 @Component
 class OpenSearchClient {
+    private static final long MAX_RESPONSE_BYTES = 128L * 1024 * 1024;
     private final SearchProperties p;
     private final ObjectMapper mapper;
     private final HttpClient client;
@@ -124,12 +129,25 @@ class OpenSearchClient {
             builder.header("Authorization", "Basic " + Base64.getEncoder().encodeToString(credentials.getBytes(StandardCharsets.UTF_8)));
         }
         try {
-            HttpResponse<String> response = client.send(builder.POST(HttpRequest.BodyPublishers.ofString(
-                    mapper.writeValueAsString(body))).build(), HttpResponse.BodyHandlers.ofString());
+            HttpRequest request = builder.POST(HttpRequest.BodyPublishers.ofString(
+                    mapper.writeValueAsString(body))).build();
+            CompletableFuture<HttpResponse<byte[]>> pending =
+                    client.sendAsync(request, info -> new LimitedBodySubscriber(MAX_RESPONSE_BYTES));
+            HttpResponse<byte[]> response;
+            try {
+                response = pending.get(p.requestTimeout().toMillis(), TimeUnit.MILLISECONDS);
+            } catch (TimeoutException e) {
+                pending.cancel(true);
+                throw timeout();
+            } catch (InterruptedException e) {
+                pending.cancel(true);
+                throw e;
+            }
             if (response.statusCode() < 200 || response.statusCode() >= 300) throw unavailable();
             return parse(mapper.readTree(response.body()), requestId, explain);
-        } catch (HttpTimeoutException e) {
-            throw new DependencyException(HttpStatus.GATEWAY_TIMEOUT, "SEARCH_TIMEOUT", "Search dependency timed out");
+        } catch (ExecutionException e) {
+            if (e.getCause() instanceof HttpTimeoutException) throw timeout();
+            throw unavailable();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw unavailable();
@@ -137,6 +155,11 @@ class OpenSearchClient {
             if (e instanceof DependencyException de) throw de;
             throw unavailable();
         }
+
+    }
+
+    private static DependencyException timeout() {
+        return new DependencyException(HttpStatus.GATEWAY_TIMEOUT, "SEARCH_TIMEOUT", "Search dependency timed out");
     }
 
     private SearchResponse parse(JsonNode root, String id, boolean explain) {

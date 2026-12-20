@@ -1,0 +1,73 @@
+aiokafka==0.12.0
+    # via distributed-retrieval-document-worker (workers/document-processing/pyproject.toml)
+anyio==4.16.0
+    # via httpx
+async-timeout==5.0.1
+    # via aiokafka
+beautifulsoup4==4.12.3
+    # via distributed-retrieval-document-worker (workers/document-processing/pyproject.toml)
+boto3==1.35.90
+    # via distributed-retrieval-document-worker (workers/document-processing/pyproject.toml)
+botocore==1.35.99
+    # via
+    #   boto3
+    #   s3transfer
+certifi==2026.11.20
+    # via
+    #   httpcore
+    #   httpx
+h11==0.16.0
+    # via httpcore
+httpcore==1.0.9
+    # via httpx
+httpx==0.28.1
+    # via distributed-retrieval-document-worker (workers/document-processing/pyproject.toml)
+idna==3.22
+    # via
+    #   anyio
+    #   httpx
+iniconfig==2.3.1
+    # via pytest
+jmespath==1.1.0
+    # via
+    #   boto3
+    #   botocore
+langdetect==1.0.9
+    # via distributed-retrieval-document-worker (workers/document-processing/pyproject.toml)
+packaging==26.4
+    # via
+    #   aiokafka
+    #   pytest
+pluggy==1.7.0
+    # via pytest
+prometheus-client==0.21.1
+    # via distributed-retrieval-document-worker (workers/document-processing/pyproject.toml)
+psycopg==3.2.3
+    # via distributed-retrieval-document-worker (workers/document-processing/pyproject.toml)
+psycopg-binary==3.2.3
+    # via psycopg
+pypdf==5.1.0
+    # via distributed-retrieval-document-worker (workers/document-processing/pyproject.toml)
+pytest==8.3.4
+    # via
+    #   distributed-retrieval-document-worker (workers/document-processing/pyproject.toml)
+    #   pytest-asyncio
+pytest-asyncio==0.25.0
+    # via distributed-retrieval-document-worker (workers/document-processing/pyproject.toml)
+python-dateutil==2.9.0.post0
+    # via botocore
+s3transfer==0.10.4
+    # via boto3
+six==1.17.0
+    # via
+    #   langdetect
+    #   python-dateutil
+soupsieve==2.10
+    # via beautifulsoup4
+typing-extensions==4.16.0
+    # via
+    #   aiokafka
+    #   anyio
+    #   psycopg
+urllib3==2.8.1
+    # via botocore

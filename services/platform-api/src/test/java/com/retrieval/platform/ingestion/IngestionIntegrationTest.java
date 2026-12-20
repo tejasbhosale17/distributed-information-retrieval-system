@@ -479,6 +479,49 @@ class IngestionIntegrationTest {
     }
 
     @Test
+    void currentAttemptDeadLetterIsNotSuppressedByEarlierAttemptWithSameEventId() throws Exception {
+        JsonNode accepted = create("control-dlt-attempts", DOCUMENT);
+        UUID jobId = UUID.fromString(accepted.path("jobId").asText());
+        UUID documentId = UUID.fromString(accepted.path("documentId").asText());
+        UUID eventId = UUID.randomUUID();
+        db.update("UPDATE ingestion_jobs SET state='PROCESSING', attempt=2 WHERE id=?", jobId);
+        String oldAttempt = """
+                {"eventId":"%s","documentId":"%s","documentVersion":1,"jobId":"%s","jobAttempt":1,
+                 "failure":{"code":"STALE","message":"old worker","attempt":1}}
+                """.formatted(eventId, documentId, jobId);
+        String currentAttempt = oldAttempt.replace("\"jobAttempt\":1", "\"jobAttempt\":2");
+
+        controlPlane.processingDeadLetter(oldAttempt);
+        controlPlane.processingDeadLetter(currentAttempt);
+        controlPlane.processingDeadLetter(currentAttempt);
+
+        assertThat(db.queryForObject("SELECT state FROM ingestion_jobs WHERE id=?", String.class, jobId))
+                .isEqualTo("FAILED");
+        assertThat(db.queryForObject("SELECT count(*) FROM dead_letter_events WHERE event_id=?",
+                Integer.class, eventId)).isEqualTo(2);
+    }
+
+    @Test
+    void reconciliationRollsBackJobsWhenOutboxInsertionFails() throws Exception {
+        create("control-reconcile-atomicity", DOCUMENT);
+        when(reconciler.versions(anyList())).thenReturn(Map.of());
+        db.execute("ALTER TABLE outbox_events ADD CONSTRAINT audit_reject_outbox CHECK (false) NOT VALID");
+        try {
+            assertThatThrownBy(() -> controlPlane.reconcile(20, "atomicity-test", reconciler))
+                    .isInstanceOf(org.springframework.dao.DataAccessException.class);
+        } finally {
+            db.execute("ALTER TABLE outbox_events DROP CONSTRAINT audit_reject_outbox");
+        }
+
+        assertThat(db.queryForObject("SELECT count(*) FROM ingestion_jobs WHERE job_type='REINDEX'", Integer.class))
+                .isZero();
+        assertThat(db.queryForObject("""
+                SELECT count(*) FROM reconciliation_runs
+                WHERE requested_by='atomicity-test' AND state='FAILED'
+                """, Integer.class)).isEqualTo(1);
+    }
+
+    @Test
     void duplicateIndexCompletionEventsAreAppliedOnce() throws Exception {
         JsonNode accepted = create("control-duplicate-index", DOCUMENT);
         UUID jobId = UUID.fromString(accepted.path("jobId").asText());

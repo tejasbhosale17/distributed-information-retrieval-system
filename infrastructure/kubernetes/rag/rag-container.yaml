@@ -1,0 +1,37 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: retrieval-core
+  namespace: retrieval-local
+spec:
+  template:
+    spec:
+      containers:
+        - name: rag-service
+          image: distributed-retrieval-rag-service:local
+          imagePullPolicy: IfNotPresent
+          env:
+            - {name: RAG_SEARCH_URL, value: "http://127.0.0.1:8083"}
+            - {name: RAG_PROVIDER, value: external}
+            - name: RAG_PROVIDER_URL
+              valueFrom:
+                secretKeyRef: {name: rag-provider, key: RAG_PROVIDER_URL}
+            - name: RAG_PROVIDER_API_KEY
+              valueFrom:
+                secretKeyRef: {name: rag-provider, key: RAG_PROVIDER_API_KEY}
+            - name: RAG_PROVIDER_MODEL
+              valueFrom:
+                secretKeyRef: {name: rag-provider, key: RAG_PROVIDER_MODEL}
+          startupProbe:
+            httpGet: {path: /health/live, port: 8082}
+            periodSeconds: 10
+            failureThreshold: 30
+          readinessProbe:
+            httpGet: {path: /health/live, port: 8082}
+            periodSeconds: 15
+          livenessProbe:
+            httpGet: {path: /health/live, port: 8082}
+            periodSeconds: 20
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {cpu: 500m, memory: 512Mi}

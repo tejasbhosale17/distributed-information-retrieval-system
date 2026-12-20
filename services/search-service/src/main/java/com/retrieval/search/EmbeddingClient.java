@@ -4,15 +4,11 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.net.URI;
-import java.nio.ByteBuffer;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.util.List;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import org.springframework.http.HttpStatus;
@@ -36,7 +32,8 @@ class EmbeddingClient {
             HttpRequest request = HttpRequest.newBuilder(URI.create(p.embeddingUrl().replaceAll("/+$", "")
                             + "/v1/embeddings/query")).timeout(p.requestTimeout())
                     .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body)).build();
-            CompletableFuture<HttpResponse<byte[]>> pending = http.sendAsync(request, info -> new LimitedBody());
+            CompletableFuture<HttpResponse<byte[]>> pending =
+                    http.sendAsync(request, info -> new LimitedBodySubscriber(262144));
             try {
                 HttpResponse<byte[]> response = pending.get(p.requestTimeout().toMillis(), TimeUnit.MILLISECONDS);
                 if (response.statusCode() < 200 || response.statusCode() >= 300) throw unavailable();
@@ -71,22 +68,6 @@ class EmbeddingClient {
         } catch (IOException | ExecutionException e) {
             throw unavailable();
         }
-    }
-    private static class LimitedBody implements HttpResponse.BodySubscriber<byte[]> {
-        private final HttpResponse.BodySubscriber<byte[]> delegate = HttpResponse.BodySubscribers.ofByteArray();
-        private Flow.Subscription subscription;
-        private long bytes;
-        public CompletionStage<byte[]> getBody() { return delegate.getBody(); }
-        public void onSubscribe(Flow.Subscription value) { subscription = value; delegate.onSubscribe(value); }
-        public void onNext(List<ByteBuffer> buffers) {
-            for (ByteBuffer buffer : buffers) bytes += buffer.remaining();
-            if (bytes > 262144) {
-                subscription.cancel();
-                delegate.onError(new IOException("Response too large"));
-            } else delegate.onNext(buffers);
-        }
-        public void onError(Throwable error) { delegate.onError(error); }
-        public void onComplete() { delegate.onComplete(); }
     }
     private static DependencyException unavailable() {
         return new DependencyException(HttpStatus.SERVICE_UNAVAILABLE, "EMBEDDING_UNAVAILABLE", "Embedding dependency unavailable");

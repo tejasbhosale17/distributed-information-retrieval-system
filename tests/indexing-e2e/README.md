@@ -9,11 +9,22 @@ Nothing is mocked in the processing, indexing, embedding or search path.
 
 The test uploads and indexes a multi-chunk document and exercises keyword,
 semantic and hybrid retrieval, including source filtering, highlighting,
-explanations and a repeat-query Redis cache hit. It updates the document,
-replays the original processing-completed event after update and deletion,
-waits for the indexer to commit each replay, verifies stale content is no
-longer returned, and checks both dead-letter topics are empty. Process crash
-recovery and concurrent writers are not covered.
+explanations and a repeat-query Redis cache hit. It replays a duplicate event,
+updates and deletes the document, replays the original processing-completed
+event, waits for indexer commits and verifies stale content is not returned.
+It kills a worker during embedding, manually expires its lease and verifies
+recovery; stops Redis and verifies cache bypass; pauses Kafka and verifies
+outbox retry; and pauses OpenSearch and verifies timeout and recovery. Both
+dead-letter topics are checked. Two concurrent calls to the actual Python
+`PostgresStore.claim_job` race for one job, after which an expired lease is
+reclaimed and its old token cannot renew or validate. The worker is restarted
+to finish that job.
+
+Lease expiry is forced in PostgreSQL rather than observed on the clock. The
+claim race uses two Python threads, not two running Kafka worker processes.
+Kafka and OpenSearch pauses affect disposable single-node containers, not
+cluster failover. PostgreSQL outages, exhausted-retry recovery, in-flight
+cross-store stale-worker races and graceful shutdown are not covered.
 
 ## Prerequisites and execution
 

@@ -1,0 +1,245 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: platform-api
+spec:
+  selector: {app: retrieval-core}
+  ports:
+    - {name: http, port: 8080, targetPort: 8080}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: search-service
+spec:
+  selector: {app: retrieval-core}
+  ports:
+    - {name: http, port: 8083, targetPort: 8083}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: retrieval-core
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: retrieval-core}
+  template:
+    metadata:
+      labels: {app: retrieval-core}
+    spec:
+      terminationGracePeriodSeconds: 180
+      securityContext:
+        fsGroup: 1000
+      initContainers:
+        - name: kafka-topics
+          image: confluentinc/cp-kafka:7.8.0
+          command: [bash, -ec]
+          args:
+            - |
+              until kafka-topics --bootstrap-server kafka:9092 --list >/dev/null 2>&1; do
+                echo "Waiting for Kafka"; sleep 5
+              done
+              for topic in document.ingestion.requested.v1 document.processing.completed.v1 document.index.completed.v1 document.index.requested.v1 document.deleted.v1 document.processing.retry.v1; do
+                kafka-topics --bootstrap-server kafka:9092 --create --if-not-exists --topic "$topic" --partitions 12 --replication-factor 1 --config retention.ms=604800000 --config cleanup.policy=delete
+              done
+              for topic in document.processing.dlq.v1 document.index.dlq.v1; do
+                kafka-topics --bootstrap-server kafka:9092 --create --if-not-exists --topic "$topic" --partitions 12 --replication-factor 1 --config retention.ms=2592000000 --config cleanup.policy=delete
+              done
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {cpu: 500m, memory: 256Mi}
+        - name: minio-bucket
+          image: distributed-retrieval-document-worker:local
+          imagePullPolicy: IfNotPresent
+          command: [sh, -ec]
+          args:
+            - |
+              until python -m document_worker.init_bucket; do
+                echo "Waiting for MinIO bucket initialization"; sleep 5
+              done
+          envFrom:
+            - configMapRef: {name: retrieval-config}
+            - secretRef: {name: retrieval-secrets}
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {cpu: 250m, memory: 256Mi}
+      containers:
+        - name: opensearch
+          image: opensearchproject/opensearch:2.19.1
+          args: ["-Ediscovery.type=single-node", "-Ecluster.name=distributed-retrieval-local", "-Enetwork.host=127.0.0.1", "-Eaction.auto_create_index=false"]
+          env:
+            - {name: DISABLE_INSTALL_DEMO_CONFIG, value: "true"}
+            - {name: DISABLE_SECURITY_PLUGIN, value: "true"}
+            - {name: OPENSEARCH_JAVA_OPTS, value: "-Xms512m -Xmx512m"}
+          startupProbe:
+            exec: {command: [sh, -c, "curl -fsS 'http://127.0.0.1:9200/_cluster/health?wait_for_status=yellow&timeout=5s' >/dev/null"]}
+            periodSeconds: 10
+            timeoutSeconds: 8
+            failureThreshold: 30
+          readinessProbe:
+            exec: {command: [sh, -c, "curl -fsS 'http://127.0.0.1:9200/_cluster/health?wait_for_status=yellow&timeout=5s' >/dev/null"]}
+            periodSeconds: 15
+            timeoutSeconds: 8
+          livenessProbe:
+            exec: {command: [sh, -c, "curl -fsS http://127.0.0.1:9200/ >/dev/null"]}
+            periodSeconds: 30
+            timeoutSeconds: 5
+          resources:
+            requests: {cpu: 250m, memory: 768Mi}
+            limits: {cpu: "1.5", memory: 1536Mi}
+          volumeMounts: [{name: opensearch, mountPath: /usr/share/opensearch/data}]
+        - name: redis
+          image: redis:7.4.1-alpine
+          command: [sh, -ec]
+          args: ['exec redis-server --bind 127.0.0.1 --appendonly yes --appendfsync everysec --save 60 1000 --requirepass "$REDIS_PASSWORD"']
+          env:
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: retrieval-secrets, key: REDIS_PASSWORD}
+          readinessProbe:
+            exec: {command: [sh, -c, 'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli ping | grep -q PONG']}
+            periodSeconds: 10
+          livenessProbe:
+            exec: {command: [sh, -c, 'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli ping | grep -q PONG']}
+            initialDelaySeconds: 30
+            periodSeconds: 15
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {cpu: 500m, memory: 256Mi}
+          volumeMounts: [{name: redis, mountPath: /data}]
+        - name: embedding-service
+          image: distributed-retrieval-embedding-service:local
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef: {name: retrieval-config}
+          env:
+            - {name: EMBEDDING_CPU_THREADS, value: "2"}
+          startupProbe:
+            httpGet: {path: /health/ready, port: 8081}
+            periodSeconds: 15
+            failureThreshold: 80
+            timeoutSeconds: 5
+          readinessProbe:
+            httpGet: {path: /health/ready, port: 8081}
+            periodSeconds: 15
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet: {path: /health/live, port: 8081}
+            periodSeconds: 20
+            timeoutSeconds: 5
+          resources:
+            requests: {cpu: 250m, memory: 1Gi}
+            limits: {cpu: "2", memory: 2Gi}
+          volumeMounts: [{name: models, mountPath: /models}]
+        - name: platform-api
+          image: distributed-retrieval-platform-api:local
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef: {name: retrieval-config}
+            - configMapRef: {name: retrieval-identity}
+            - secretRef: {name: retrieval-secrets}
+          env:
+            - {name: MANAGEMENT_ENDPOINTS, value: "health,prometheus"}
+            - {name: JAVA_TOOL_OPTIONS, value: "-XX:MaxRAMPercentage=65.0"}
+          ports: [{name: platform, containerPort: 8080}]
+          startupProbe:
+            httpGet: {path: /actuator/health, port: 8080}
+            periodSeconds: 10
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: {path: /actuator/health, port: 8080}
+            periodSeconds: 15
+          livenessProbe:
+            tcpSocket: {port: 8080}
+            periodSeconds: 20
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {cpu: "1", memory: 768Mi}
+        - name: search-service
+          image: distributed-retrieval-search-service:local
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef: {name: retrieval-config}
+            - configMapRef: {name: retrieval-identity}
+            - secretRef: {name: retrieval-secrets}
+          env:
+            - {name: SERVER_PORT, value: "8083"}
+            - {name: MANAGEMENT_ENDPOINTS, value: "health,prometheus"}
+            - {name: JAVA_TOOL_OPTIONS, value: "-XX:MaxRAMPercentage=65.0"}
+          ports: [{name: search, containerPort: 8083}]
+          startupProbe:
+            httpGet: {path: /actuator/health, port: 8083}
+            periodSeconds: 10
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: {path: /actuator/health, port: 8083}
+            periodSeconds: 15
+          livenessProbe:
+            tcpSocket: {port: 8083}
+            periodSeconds: 20
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {cpu: "1", memory: 768Mi}
+        - name: indexing-service
+          image: distributed-retrieval-indexing-service:local
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef: {name: retrieval-config}
+            - secretRef: {name: retrieval-secrets}
+          env:
+            - {name: MANAGEMENT_PORT, value: "9102"}
+            - {name: MANAGEMENT_ADDRESS, value: "0.0.0.0"}
+            - {name: JAVA_TOOL_OPTIONS, value: "-XX:MaxRAMPercentage=65.0"}
+          startupProbe:
+            httpGet: {path: /actuator/health, port: 9102}
+            periodSeconds: 10
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: {path: /actuator/health, port: 9102}
+            periodSeconds: 15
+          livenessProbe:
+            tcpSocket: {port: 9102}
+            periodSeconds: 20
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {cpu: "1", memory: 768Mi}
+        - name: document-worker
+          image: distributed-retrieval-document-worker:local
+          imagePullPolicy: IfNotPresent
+          command: [sh, -ec]
+          args:
+            - |
+              until python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/actuator/health', timeout=3)"; do
+                echo "Waiting for platform database migrations"; sleep 5
+              done
+              exec python -m document_worker
+          envFrom:
+            - configMapRef: {name: retrieval-config}
+            - secretRef: {name: retrieval-secrets}
+          env:
+            - {name: WORKER_METRICS_PORT, value: "9464"}
+            - {name: WORKER_METRICS_ADDRESS, value: "0.0.0.0"}
+          startupProbe:
+            httpGet: {path: /metrics, port: 9464}
+            periodSeconds: 10
+            failureThreshold: 120
+          readinessProbe:
+            exec:
+              command: [python, -c, "import urllib.request; assert b'retrieval_worker_ready 1.0' in urllib.request.urlopen('http://127.0.0.1:9464/metrics', timeout=3).read()"]
+            periodSeconds: 15
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet: {path: /metrics, port: 9464}
+            periodSeconds: 20
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {cpu: 750m, memory: 768Mi}
+      volumes:
+        - name: opensearch
+          persistentVolumeClaim: {claimName: opensearch-data}
+        - name: redis
+          persistentVolumeClaim: {claimName: redis-data}
+        - name: models
+          persistentVolumeClaim: {claimName: model-cache}

@@ -5,10 +5,16 @@ import static org.assertj.core.api.Assertions.*;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
+import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
@@ -86,5 +92,65 @@ class OpenSearchClientTest {
                     .isInstanceOfSatisfying(DependencyException.class,
                             e -> assertThat(e.publicMessage).doesNotContain("password", "internal"));
         } finally { server.stop(0); }
+    }
+
+    @Test void requestTimeoutAlsoBoundsAStalledResponseBody() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        CountDownLatch headersSent = new CountDownLatch(1);
+        CountDownLatch releaseBody = new CountDownLatch(1);
+        server.createContext("/", exchange -> {
+            byte[] data = """
+                    {"took":1,"timed_out":false,"_shards":{"failed":0},
+                     "hits":{"total":{"value":0,"relation":"eq"},"hits":[]}}
+                    """.getBytes(StandardCharsets.UTF_8);
+            try {
+                exchange.sendResponseHeaders(200, data.length);
+                headersSent.countDown();
+                if (!releaseBody.await(4, TimeUnit.SECONDS)) exchange.getResponseBody().write(data);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            } finally {
+                exchange.close();
+            }
+        });
+        server.start();
+        try {
+            var p = new SearchProperties("http://127.0.0.1:" + server.getAddress().getPort(),
+                    "documents-read", "", "", "https://issuer.example", "aud", 3, 1,
+                    Duration.ofSeconds(2), Duration.ofMillis(500));
+            var client = new OpenSearchClient(p, mapper);
+            long start = System.nanoTime();
+            assertThatThrownBy(() -> client.search(request(false, false), false, "r"))
+                    .isInstanceOfSatisfying(DependencyException.class,
+                            e -> assertThat(e.status).isEqualTo(HttpStatus.GATEWAY_TIMEOUT));
+            assertThat(headersSent.getCount()).as("server sent response headers").isZero();
+            assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(3));
+        } finally {
+            releaseBody.countDown();
+            server.stop(0);
+        }
+    }
+
+    @Test void limitedSubscriberRejectsOversizedResponse() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            byte[] data = "0123456789".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, data.length);
+            exchange.getResponseBody().write(data);
+            exchange.close();
+        });
+        server.start();
+        try {
+            var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:"
+                    + server.getAddress().getPort())).build();
+            var client = HttpClient.newHttpClient();
+            assertThatThrownBy(() -> client.sendAsync(request, info -> new LimitedBodySubscriber(8))
+                    .get(5, TimeUnit.SECONDS)).hasRootCauseInstanceOf(IOException.class)
+                    .hasRootCauseMessage("Response too large");
+            assertThat(client.sendAsync(request, info -> new LimitedBodySubscriber(10))
+                    .get(5, TimeUnit.SECONDS).body()).isEqualTo("0123456789".getBytes(StandardCharsets.UTF_8));
+        } finally {
+            server.stop(0);
+        }
     }
 }

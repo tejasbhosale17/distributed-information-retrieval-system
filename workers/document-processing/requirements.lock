@@ -1,0 +1,103 @@
+aiokafka==0.12.0
+    # via
+    #   -c workers/document-processing/requirements-ci.lock
+    #   distributed-retrieval-document-worker (workers/document-processing/pyproject.toml)
+anyio==4.16.0
+    # via
+    #   -c workers/document-processing/requirements-ci.lock
+    #   httpx
+async-timeout==5.0.1
+    # via
+    #   -c workers/document-processing/requirements-ci.lock
+    #   aiokafka
+beautifulsoup4==4.12.3
+    # via
+    #   -c workers/document-processing/requirements-ci.lock
+    #   distributed-retrieval-document-worker (workers/document-processing/pyproject.toml)
+boto3==1.35.90
+    # via
+    #   -c workers/document-processing/requirements-ci.lock
+    #   distributed-retrieval-document-worker (workers/document-processing/pyproject.toml)
+botocore==1.35.99
+    # via
+    #   -c workers/document-processing/requirements-ci.lock
+    #   boto3
+    #   s3transfer
+certifi==2026.11.20
+    # via
+    #   -c workers/document-processing/requirements-ci.lock
+    #   httpcore
+    #   httpx
+h11==0.16.0
+    # via
+    #   -c workers/document-processing/requirements-ci.lock
+    #   httpcore
+httpcore==1.0.9
+    # via
+    #   -c workers/document-processing/requirements-ci.lock
+    #   httpx
+httpx==0.28.1
+    # via
+    #   -c workers/document-processing/requirements-ci.lock
+    #   distributed-retrieval-document-worker (workers/document-processing/pyproject.toml)
+idna==3.22
+    # via
+    #   -c workers/document-processing/requirements-ci.lock
+    #   anyio
+    #   httpx
+jmespath==1.1.0
+    # via
+    #   -c workers/document-processing/requirements-ci.lock
+    #   boto3
+    #   botocore
+langdetect==1.0.9
+    # via
+    #   -c workers/document-processing/requirements-ci.lock
+    #   distributed-retrieval-document-worker (workers/document-processing/pyproject.toml)
+packaging==26.4
+    # via
+    #   -c workers/document-processing/requirements-ci.lock
+    #   aiokafka
+prometheus-client==0.21.1
+    # via
+    #   -c workers/document-processing/requirements-ci.lock
+    #   distributed-retrieval-document-worker (workers/document-processing/pyproject.toml)
+psycopg==3.2.3
+    # via
+    #   -c workers/document-processing/requirements-ci.lock
+    #   distributed-retrieval-document-worker (workers/document-processing/pyproject.toml)
+psycopg-binary==3.2.3
+    # via
+    #   -c workers/document-processing/requirements-ci.lock
+    #   psycopg
+pypdf==5.1.0
+    # via
+    #   -c workers/document-processing/requirements-ci.lock
+    #   distributed-retrieval-document-worker (workers/document-processing/pyproject.toml)
+python-dateutil==2.9.0.post0
+    # via
+    #   -c workers/document-processing/requirements-ci.lock
+    #   botocore
+s3transfer==0.10.4
+    # via
+    #   -c workers/document-processing/requirements-ci.lock
+    #   boto3
+six==1.17.0
+    # via
+    #   -c workers/document-processing/requirements-ci.lock
+    #   langdetect
+    #   python-dateutil
+soupsieve==2.10
+    # via
+    #   -c workers/document-processing/requirements-ci.lock
+    #   beautifulsoup4
+typing-extensions==4.16.0
+    # via
+    #   -c workers/document-processing/requirements-ci.lock
+    #   aiokafka
+    #   anyio
+    #   psycopg
+urllib3==2.8.1
+    # via
+    #   -c workers/document-processing/requirements-ci.lock
+    #   botocore

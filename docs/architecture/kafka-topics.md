@@ -94,6 +94,12 @@ Consumers that predate these additions cannot index the processed content; old
 completion records with no artifact cannot be reconstructed by the indexer
 alone and need reprocessing from their original ingestion event.
 
+Completion IDs are deterministic per source event and job attempt. Attempt 1
+retains the original UUIDv5 name `DocumentProcessingCompleted`; later attempts
+use `DocumentProcessingCompleted:<jobAttempt>`. Retries within one attempt
+reuse the ID, while a reclaimed lease emits a distinct ID. Older deployed
+workers must be upgraded for this distinction to apply.
+
 ```json
 {
   "operation": "UPSERT",
@@ -151,7 +157,10 @@ job identity can still index but do not advance a platform job.
 The indexer DLT retains the original event and adds safe `control-failure-*`
 headers for stage, code, bounded message and configured attempt count. The
 platform control plane persists this metadata and fails the job only when the
-dead-letter event's `jobAttempt` matches the current attempt.
+dead-letter event's `jobAttempt` matches the current attempt. Processing DLTs
+retain the original ingestion event ID; the control plane deduplicates DLTs by
+source topic, event ID and job attempt, so a stale attempt cannot suppress a
+later attempt's failure. Missing job attempts use a separate legacy bucket.
 
 ## Event: terminal failure
 
@@ -171,7 +180,7 @@ Store stack traces in logs, not in Kafka, and never include secrets or raw docum
 - Retry schedule: 1s, 5s, 30s, 2m, 10m with bounded jitter (MVP maximum 5 attempts).
 - Retry topic retains original `eventId`, key and payload.
 - Terminal event goes to DLT after attempt limit.
-- Manual replay uses a new `jobId`/attempt but the same immutable `eventId`? Replay creates a new event ID because it is a new occurrence; idempotency also checks document/version receipt. This distinction must be preserved.
+- Manual replay creates a new job and event ID because it is a new occurrence.
 - Offset commit occurs after the consumer has written its receipt and side effect, or after explicitly deciding an old duplicate is ignored.
 
 ## Idempotency rules

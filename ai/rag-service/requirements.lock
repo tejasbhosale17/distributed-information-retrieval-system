@@ -1,0 +1,72 @@
+annotated-types==0.8.0
+    # via
+    #   -c ai/rag-service/requirements-ci.lock
+    #   pydantic
+anyio==4.16.0
+    # via
+    #   -c ai/rag-service/requirements-ci.lock
+    #   httpx
+    #   starlette
+certifi==2026.11.20
+    # via
+    #   -c ai/rag-service/requirements-ci.lock
+    #   httpcore
+    #   httpx
+click==8.5.1
+    # via
+    #   -c ai/rag-service/requirements-ci.lock
+    #   uvicorn
+fastapi==0.115.6
+    # via
+    #   -c ai/rag-service/requirements-ci.lock
+    #   distributed-retrieval-rag-service (ai/rag-service/pyproject.toml)
+h11==0.16.0
+    # via
+    #   -c ai/rag-service/requirements-ci.lock
+    #   httpcore
+    #   uvicorn
+httpcore==1.0.9
+    # via
+    #   -c ai/rag-service/requirements-ci.lock
+    #   httpx
+httpx==0.28.1
+    # via
+    #   -c ai/rag-service/requirements-ci.lock
+    #   distributed-retrieval-rag-service (ai/rag-service/pyproject.toml)
+idna==3.22
+    # via
+    #   -c ai/rag-service/requirements-ci.lock
+    #   anyio
+    #   httpx
+prometheus-client==0.21.1
+    # via
+    #   -c ai/rag-service/requirements-ci.lock
+    #   distributed-retrieval-rag-service (ai/rag-service/pyproject.toml)
+pydantic==2.14.4
+    # via
+    #   -c ai/rag-service/requirements-ci.lock
+    #   fastapi
+pydantic-core==2.50.5
+    # via
+    #   -c ai/rag-service/requirements-ci.lock
+    #   pydantic
+starlette==0.41.3
+    # via
+    #   -c ai/rag-service/requirements-ci.lock
+    #   fastapi
+typing-extensions==4.16.0
+    # via
+    #   -c ai/rag-service/requirements-ci.lock
+    #   anyio
+    #   fastapi
+    #   pydantic
+    #   pydantic-core
+    #   typing-inspection
+typing-inspection==0.4.5
+    # via
+    #   -c ai/rag-service/requirements-ci.lock
+    #   pydantic
+uvicorn==0.34.0
+    # via
+    #   -c ai/rag-service/requirements-ci.lock
+    #   distributed-retrieval-rag-service (ai/rag-service/pyproject.toml)

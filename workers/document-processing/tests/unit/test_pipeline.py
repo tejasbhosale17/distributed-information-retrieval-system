@@ -131,6 +131,26 @@ async def test_success_emits_contract_event_and_commits_after_receipt(
     assert REGISTRY.get_sample_value("retrieval_worker_processing_seconds_count") == durations_before + 1
 
 
+def test_processing_completion_id_is_stable_per_attempt_but_changes_after_lease_reclaim():
+    record = build_ingestion_record(b"lease reclaim", operation="DELETE")
+    event = IngestionEvent.from_bytes(record.value)
+    completion = {
+        "chunk_ids": [],
+        "language": "und",
+        "exact_duplicate": False,
+        "near_duplicate_of": None,
+        "processing_duration_ms": 0,
+        "operation": "DELETE",
+    }
+
+    first = event.completed_envelope(**completion, job_attempt=1)
+    duplicate = event.completed_envelope(**completion, job_attempt=1)
+    recovered = event.completed_envelope(**completion, job_attempt=2)
+
+    assert first["eventId"] == duplicate["eventId"]
+    assert first["eventId"] != recovered["eventId"]
+
+
 async def test_duplicate_receipt_skips_storage_and_publication(worker_settings):
     record = build_ingestion_record(b"previously processed")
     event = IngestionEvent.from_bytes(record.value)

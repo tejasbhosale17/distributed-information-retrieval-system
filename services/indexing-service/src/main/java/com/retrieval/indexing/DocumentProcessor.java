@@ -83,6 +83,9 @@ class DocumentProcessor {
                         .addKeyValue("documentVersion", item.document().version())
                         .addKeyValue("jobId", job.matches("[A-Za-z0-9._-]{1,128}") ? job : "")
                         .log("Document indexing completion published");
+            } catch (Exception failure) {
+                if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
+                throw new BatchListenerFailedException("Index completion publication failed", failure, i);
             } finally {
                 MDC.remove("correlationId");
             }
