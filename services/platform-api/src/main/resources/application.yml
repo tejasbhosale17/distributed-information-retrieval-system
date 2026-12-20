@@ -53,6 +53,7 @@ control-plane:
   recovery:
     poll-ms: 10000
     lease-seconds: 120
+    indexing-timeout-seconds: ${INDEXING_TIMEOUT_SECONDS:600}
   index-name: ${INDEXER_INDEX:documents-indexer-v2}
   read-alias: ${OPENSEARCH_READ_ALIAS:documents-read}
   opensearch-url: ${OPENSEARCH_URL:http://localhost:9200}

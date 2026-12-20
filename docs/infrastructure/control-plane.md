@@ -37,13 +37,23 @@ newer ones, but do not distinguish attempts at the same document version:
 the first accepted same-version write wins. Thus stale cross-store side effects
 are not fully fenced and require investigation/reconciliation.
 
-On transition to `INDEXING`, the processing lease is cleared. There is
-currently no indexing-stage deadline or automatic recovery if a completion
-or DLT is permanently lost: such jobs can remain `INDEXING` indefinitely.
-Monitor job age, inspect Kafka and the index, and use an operator-directed
-reindex/reconciliation as appropriate; this does not automatically close the
-original job. Observer receipts are written before state/attempt matching, so
-an unmatched event is not reconsidered on redelivery with the same event ID.
+On transition to `INDEXING`, the processing lease is cleared and an indexing
+deadline is set. `INDEXING_TIMEOUT_SECONDS` defaults to 600 and must be positive;
+choose it above expected queueing and indexing time. On expiry, the control
+plane transactionally queues a new ingestion event for the same job and
+document version, or marks the job failed when attempts are exhausted. Legacy
+jobs without a deadline use their last-update time plus the configured timeout.
+The new event can cause additional processing and does not fully fence stale
+cross-store effects. This recovery was tested through the database and outbox;
+automatic retry through the complete live pipeline has not been verified.
+Observer receipts are written before state/attempt matching, so an unmatched
+event is not reconsidered on redelivery with the same event ID.
+
+A processing or index completion can reach the observer before the worker
+persists its fingerprint. The observer clears the worker lease, so its
+subsequent receipt/fingerprint transaction is rejected; redelivery can then
+acknowledge the already-advanced job without storing the fingerprint. This
+race remains unresolved; deduplication metadata is not guaranteed complete.
 
 ## Operator endpoints
 
@@ -97,6 +107,7 @@ allows worker claims to proceed.
 | OpenSearch/indexer failure | Bounded exponential retry, then `document.index.dlq.v1` | Inspect the failed job/DLT and replay after dependency recovery |
 | Processing permanent failure | `document.processing.dlq.v1`, then job `FAILED` | Inspect failure metadata and replay after correction |
 | Completion publish timeout after index write | Input may be replayed; strict external versioning makes the index write safe | Allow retry; control observer deduplicates deterministic completion event IDs |
+| Indexing completion or DLT lost | Deadline queues a fresh ingestion event, or fails at the attempt limit | Monitor job history and outbox; investigate repeated timeouts |
 | PostgreSQL unavailable | Platform/worker database operations fail; no cross-store exactly-once guarantee | Restore PostgreSQL before attempting replay or reprocessing |
 | OpenSearch unavailable during reconciliation | Run is marked failed and API returns retryable 503 | Restore OpenSearch and start a new bounded reconciliation |
 | Database write fails during reconciliation | Job and outbox writes roll back; marking the run failed is best effort | Restore PostgreSQL, inspect any `RUNNING` run, and retry |

@@ -73,6 +73,13 @@ The `kafka-topics-init` one-shot service creates the eight versioned topics in t
 
 The `minio-bucket-init` one-shot service uses the Python worker image and AWS SDK to create the configured `DOCUMENTS_BUCKET` bucket and enable versioning. The embedding service downloads the configured immutable multilingual model revision on first start, caches it in the `embedding-model-cache` volume, and becomes ready after its dimension is checked. The `opensearch-init` one-shot service installs the `atomic-document-v2` mapping template, creates `documents-indexer-v2`, and creates the `documents-read` and `documents-write` aliases if absent. These initializers are idempotent for a fresh local deployment; OpenSearch reindexing and alias switching remain operator-controlled workflows.
 
+The read alias created on a fresh deployment filters `deleted=false`; the
+write alias is unfiltered and has `is_write_index=true`. Existing aliases are
+never changed, including aliases created by older versions of the initializer.
+The indexer rejects incompatible aliases; inspect and migrate them explicitly.
+The initializer and indexer were also verified together against a disposable
+OpenSearch 2.19.1 Testcontainers instance in this review.
+
 ## Connectivity checks
 
 After startup, check service health and the initialized resources:

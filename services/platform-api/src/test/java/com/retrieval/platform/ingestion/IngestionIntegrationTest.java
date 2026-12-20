@@ -455,6 +455,13 @@ class IngestionIntegrationTest {
                 String.class, replayJob)).isEqualTo("REINDEX");
         assertThat(db.queryForObject("select replayed_at is not null from dead_letter_events where event_id=?",
                 Boolean.class, dltEvent)).isTrue();
+        db.update("""
+                UPDATE ingestion_jobs SET state='INDEXING', attempt=1, lease_expires_at=now()-interval '1 second'
+                WHERE id=?
+                """, replayJob);
+        controlPlane.recoverExpiredLeases();
+        assertThat(controlPlane.replay(jobId, "integration-admin").get("eventId"))
+                .isEqualTo(replay.get("eventId"));
     }
 
     @Test
@@ -649,8 +656,78 @@ class IngestionIntegrationTest {
         controlPlane.recoverExpiredLeases();
         assertThat(db.queryForObject("select state from ingestion_jobs where id=?", String.class, jobId))
                 .isEqualTo("FAILED");
+        assertThat(db.queryForObject("select count(*) from outbox_events where job_id=?", Long.class, jobId))
+                .isEqualTo(1);
         assertThat(db.queryForObject("select status from documents where id=?",
                 String.class, UUID.fromString(accepted.path("documentId").asText()))).isEqualTo("FAILED");
+    }
+
+    @Test
+    void expiredIndexingDeadlineQueuesNewIngestionEventForSameJob() throws Exception {
+        JsonNode accepted = create("index-timeout-retry", DOCUMENT);
+        UUID jobId = UUID.fromString(accepted.path("jobId").asText());
+        UUID documentId = UUID.fromString(accepted.path("documentId").asText());
+        UUID originalEventId = db.queryForObject("select id from outbox_events where job_id=?", UUID.class, jobId);
+        db.update("""
+                UPDATE ingestion_jobs SET state='PROCESSING', attempt=1, lease_owner='worker',
+                       lease_token=?, lease_expires_at=now()+interval '1 minute' WHERE id=?
+                """, UUID.randomUUID(), jobId);
+        controlPlane.processingCompleted("""
+                {"eventId":"%s","documentId":"%s","documentVersion":1,"jobId":"%s","jobAttempt":1}
+                """.formatted(UUID.randomUUID(), documentId, jobId));
+        assertThat(db.queryForObject("select state from ingestion_jobs where id=?", String.class, jobId))
+                .isEqualTo("INDEXING");
+        assertThat(db.queryForObject("select lease_expires_at from ingestion_jobs where id=?",
+                java.sql.Timestamp.class, jobId)).isNotNull();
+
+        db.update("UPDATE ingestion_jobs SET lease_expires_at=now()-interval '1 second' WHERE id=?", jobId);
+        controlPlane.recoverExpiredLeases();
+        assertThat(db.queryForObject("select state from ingestion_jobs where id=?", String.class, jobId))
+                .isEqualTo("RETRY_WAIT");
+        assertThat(db.queryForObject("select count(*) from outbox_events where job_id=?", Long.class, jobId))
+                .isEqualTo(2);
+        Map<String, Object> retry = db.queryForMap("""
+                SELECT id, payload->>'eventId' AS event_id, payload->>'jobId' AS job_id,
+                       payload->>'documentVersion' AS version, published_at
+                FROM outbox_events WHERE job_id=? AND id<>?
+                """, jobId, originalEventId);
+        assertThat(retry.get("id").toString()).isEqualTo(retry.get("event_id"));
+        assertThat(retry.get("job_id")).isEqualTo(jobId.toString());
+        assertThat(retry.get("version")).isEqualTo("1");
+        assertThat(retry.get("published_at")).isNull();
+        controlPlane.recoverExpiredLeases();
+        assertThat(db.queryForObject("select count(*) from outbox_events where job_id=?", Long.class, jobId))
+                .isEqualTo(2);
+    }
+
+    @Test
+    void legacyIndexingJobWithoutDeadlineIsRetried() throws Exception {
+        JsonNode accepted = create("legacy-index-timeout", DOCUMENT);
+        UUID jobId = UUID.fromString(accepted.path("jobId").asText());
+        db.update("""
+                UPDATE ingestion_jobs SET state='INDEXING', attempt=1, lease_expires_at=NULL,
+                       updated_at=now()-interval '1 hour' WHERE id=?
+                """, jobId);
+        controlPlane.recoverExpiredLeases();
+        assertThat(db.queryForObject("select state from ingestion_jobs where id=?", String.class, jobId))
+                .isEqualTo("RETRY_WAIT");
+        assertThat(db.queryForObject("select count(*) from outbox_events where job_id=?", Long.class, jobId))
+                .isEqualTo(2);
+    }
+
+    @Test
+    void missingOutboxForIndexingRetryRollsBack() throws Exception {
+        JsonNode accepted = create("missing-index-retry-source", DOCUMENT);
+        UUID jobId = UUID.fromString(accepted.path("jobId").asText());
+        db.update("""
+                UPDATE ingestion_jobs SET state='INDEXING', attempt=1, lease_expires_at=NULL,
+                       updated_at=now()-interval '1 hour' WHERE id=?
+                """, jobId);
+        db.update("DELETE FROM outbox_events WHERE job_id=?", jobId);
+        assertThatThrownBy(() -> controlPlane.recoverExpiredLeases())
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(db.queryForObject("select state from ingestion_jobs where id=?", String.class, jobId))
+                .isEqualTo("INDEXING");
     }
 
     @Test

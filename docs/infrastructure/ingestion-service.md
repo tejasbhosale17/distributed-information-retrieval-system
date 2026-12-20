@@ -20,7 +20,7 @@ $env:JWT_AUDIENCE = 'platform-api'
 ```
 
 Configure a real issuer capable of issuing signed tokens with the configured
-audience and the `documents.write` or `documents.read` scopes. No default
+audience, an expiration claim, and the `documents.write` or `documents.read` scopes. No default
 identity or credentials are provided. Use TLS at the external ingress, restrict
 access to infrastructure, and provision least-privilege S3 credentials in a
 non-local deployment. The local Compose stack is not production-secure.
@@ -35,8 +35,8 @@ Invoke-RestMethod -Method Post -Uri http://localhost:8080/api/v1/documents -Head
 
 The returned status URL is readable using a token with `documents.read`.
 `GET /api/v1/documents/{id}` returns an ETag usable as `If-Match` on update or
-delete. Delete is a versioned logical tombstone; physical object deletion and
-search-index deletion are outside this phase.
+delete. Delete is a versioned logical tombstone propagated to the search
+index; physical deletion of stored objects is not implemented.
 
 ## Failure and recovery boundaries
 

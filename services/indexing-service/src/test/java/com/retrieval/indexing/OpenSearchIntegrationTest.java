@@ -8,9 +8,11 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.file.Path;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.containers.BindMode;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.utility.DockerImageName;
@@ -22,11 +24,28 @@ class OpenSearchIntegrationTest {
             .withEnv("discovery.type", "single-node")
             .withEnv("DISABLE_SECURITY_PLUGIN", "true")
             .withEnv("OPENSEARCH_JAVA_OPTS", "-Xms512m -Xmx512m")
+            .withFileSystemBind(Path.of("..", "..", "infrastructure", "docker", "opensearch")
+                    .toAbsolutePath().normalize().toString(), "/scripts", BindMode.READ_ONLY)
             .withExposedPorts(9200)
             .waitingFor(org.testcontainers.containers.wait.strategy.Wait.forHttp("/").forStatusCode(200))
             .withStartupTimeout(java.time.Duration.ofMinutes(3));
     private final ObjectMapper mapper = new ObjectMapper();
     private final HttpClient http = HttpClient.newHttpClient();
+
+    @Test
+    void initializerCreatesAliasesAcceptedByIndexer() throws Exception {
+        var result = OS.execInContainer("sh", "-c",
+                "OPENSEARCH_URL=http://localhost:9200 sh /scripts/init-opensearch.sh");
+        assertThat(result.getExitCode()).as(result.getStderr()).isZero();
+        String base = "http://" + OS.getHost() + ":" + OS.getMappedPort(9200);
+        var properties = new IndexerProperties("topic", "dlt", 1, 3, base, "", "",
+                "documents-indexer-v2", "documents-read", "documents-write", "http://localhost:9000",
+                "us-east-1", "docs", "a", "b", 10000, 5, 100, 384);
+        new OpenSearchIndex(mapper, properties).provision();
+        assertThat(get(base + "/_alias/documents-read").path("documents-indexer-v2")
+                .path("aliases").path("documents-read").path("filter"))
+                .isEqualTo(mapper.readTree("{\"term\":{\"deleted\":false}}"));
+    }
 
     @Test
     void replacesWholeDocumentAndTombstonePreventsResurrection() throws Exception {

@@ -7,10 +7,10 @@ Last updated: 2026-12-20
 The Java ingestion service, local infrastructure foundation, document
 processing, local multilingual embedding service, and Java vector index mapping
 are implemented. The control plane now tracks job transitions through indexing,
-recovers expired worker leases, supports failed-job replay, DLT inspection,
+recovers expired worker leases and indexing deadlines, supports failed-job replay, DLT inspection,
 current-index reprocessing, bounded reconciliation, pause/resume and operational
 statistics. Phase 6 remains **in progress**: real PostgreSQL outage injection,
-indexing-stage lost-completion recovery, cross-store stale-attempt fencing and
+live indexing-stage retry verification, cross-store stale-attempt fencing and
 graceful-shutdown verification remain. The live pipeline exercises concurrent
 Python-store claims, a forcibly terminated worker, manually expired leases,
 and single-node Kafka, OpenSearch and Redis outages. Reindexing intentionally targets the current active index and does not
@@ -51,7 +51,7 @@ BM25 smoke are available, but the live distributed comparisons remain unrun.
   storage. URL inputs are rejected rather than fetched.
 - Flyway PostgreSQL migrations, durable jobs and history, subject-scoped
   idempotency, transactional outbox and Kafka publication with retries.
-- OAuth2 JWT issuer/audience verification, read/write scopes, structured errors
+- OAuth2 JWT issuer/audience/expiration verification, read/write scopes, structured errors
   and correlation IDs. Authorization is single-tenant.
 - Recovery boundaries and local run instructions in
   `docs/infrastructure/ingestion-service.md`.
@@ -158,6 +158,9 @@ BM25 smoke are available, but the live distributed comparisons remain unrun.
   leases are moved to retry or failed state, and stale workers cannot persist
   receipts/fingerprints. The worker rewinds records when paused or when a lease
   is lost.
+- Indexing has a configurable deadline; expiry queues a new ingestion event
+  transactionally or fails the job at its attempt limit. Database/outbox tests
+  pass; a full worker-to-index retry after this deadline has not been run.
 - Operators can inspect jobs/history/dead-letter metadata, replay failed
   current-version jobs, reindex into the configured active index, reconcile a
   bounded page against the read alias, pause/resume ingestion workers and view
@@ -238,9 +241,39 @@ BM25 smoke are available, but the live distributed comparisons remain unrun.
   recovery have **not** been measured. No 100,000-document run was attempted.
 - Nine harness tests passed, including mocked API integration and a real
   educational-library fixture. The isolated benchmark Compose configuration
-  and CI workflow lint passed. Existing `opensearch-init` creates an
-  incompatible unfiltered alias; benchmark instructions instead let the
-  indexer initialize a fresh index.
+  and CI workflow lint passed. The initializer now creates a correctly filtered
+  read alias on fresh indexes; existing aliases are not modified.
+
+## Production-readiness review (2026-12-20)
+
+- The final default Java Maven reactor `verify` passed: **96 passed, 4 skipped**.
+  The skipped external-service indexer tests require separately configured
+  endpoints; container-backed Kafka/OpenSearch cases ran. Platform tests
+  used disposable PostgreSQL, Kafka and MinIO; the MinIO image was
+  `cgr.dev/chainguard/minio` with image ID
+  `sha256:e4d7e793dd1057d6b5c1157100022f00b3f78ca562aded06e88a6c32f75cb9a6`,
+  not the Compose MinIO image.
+- Worker Pytest: **39 passed, 1 skipped** (authenticated live platform
+  integration not configured). RAG: **25 passed**. Embedding API tests in a
+  temporary CPU container with current source and separately installed test
+  dependencies: **5 passed, 1 skipped** (real model smoke not enabled;
+  this was not a fresh locked CI environment). Benchmark harness: **9 passed**.
+  OpenSearch initializer mock tests: **3 passed**.
+- Dev, benchmark and isolated benchmark Compose configurations validated.
+  Actionlint passed; Kubernetes local/RAG/observability overlays passed strict
+  kubeconform with **17/18/29** resources respectively. No cluster was
+  deployed. The full pipeline was not rerun in this review.
+- Focused tests also passed **24 platform and 2 indexer**
+  cases, including a fresh OpenSearch 2.19.1 container running the actual
+  initializer followed by indexer provisioning.
+- Fixed fresh-index read-alias filtering, required JWT expiration, and a
+  missing indexing deadline/outbox retry. Existing aliases are preserved.
+  A database integration test covers the new retry event and rollback on a
+  missing source event; it does not prove complete live pipeline recovery.
+- Production readiness remains **blocked** by cross-store stale-attempt
+  fencing, a completion/fingerprint race, single-tenant authorization,
+  local-only infrastructure security and historical dependency-audit
+  findings. See `CODE_REVIEW.md`; no new vulnerability scan was performed.
 
 ## Reliability audit results
 
@@ -411,11 +444,15 @@ test and README; `tests/indexing-e2e/` test and README;
   returns the existing replay job. Reindex and reconcile are repeatable
   operations without request-key idempotency; DLT raw payloads are retained in
   PostgreSQL but the list endpoint exposes only bounded metadata.
-- Processing completion clears the worker lease on entry to `INDEXING`; there
-  is no indexing deadline or automatic recovery if completion or DLT is
-  permanently lost. Such jobs may remain `INDEXING` indefinitely. Observer
-  receipts are inserted before state matching; unmatched events are not
-  reconsidered on redelivery with the same event ID.
+- Processing completion clears the worker lease on entry to `INDEXING`.
+  Expired indexing deadlines queue a fresh ingestion event or fail at the
+  attempt limit; full-pipeline retry is unverified. Observer receipts are
+  inserted before state matching; unmatched events are not reconsidered on
+  redelivery with the same event ID.
+- Completion may reach the control observer before the worker records its
+  fingerprint, causing its lease-checked write to fail. Subsequent
+  already-advanced acknowledgement can leave deduplication metadata absent.
+  This race remains unresolved.
 - Reconciliation examines only a bounded PostgreSQL document page through the
   configured read alias. It queues missing/behind live versions and reports an
   index version ahead of PostgreSQL; it does not enumerate OpenSearch-only

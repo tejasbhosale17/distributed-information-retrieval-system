@@ -65,14 +65,13 @@ $compose = @('-p', 'retrieval-bench-run-001', '-f', 'compose.yaml',
   '--profile', 'benchmark')
 docker compose @compose build document-worker embedding-service
 docker compose @compose up -d postgres kafka opensearch redis minio
-docker compose @compose up -d kafka-topics-init minio-bucket-init embedding-service
+docker compose @compose up -d kafka-topics-init minio-bucket-init opensearch-init embedding-service
 ```
 
-Wait for the dependencies, topic/bucket initialization and embedding readiness.
-Do **not** start `opensearch-init`: its existing script creates an unfiltered
-read alias, which the Java indexer rejects. Start the Java indexer against the
-empty OpenSearch instance so it creates the required filtered alias itself.
-Existing incompatible aliases are not modified automatically.
+Wait for the dependencies, initializers and embedding readiness. The
+OpenSearch initializer creates a filtered read alias on a fresh index.
+Existing incompatible aliases are not modified automatically; inspect and
+migrate them explicitly before starting the indexer.
 
 Start the platform API, indexer and search service as separate local processes
 using their existing configuration documented in

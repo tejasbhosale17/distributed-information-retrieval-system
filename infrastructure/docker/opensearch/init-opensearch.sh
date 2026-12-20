@@ -23,7 +23,7 @@ for alias in documents-read documents-write; do
     if [ "$alias" = "documents-write" ]; then
       alias_body="{\"actions\":[{\"add\":{\"index\":\"$index\",\"alias\":\"$alias\",\"is_write_index\":true}}]}"
     else
-      alias_body="{\"actions\":[{\"add\":{\"index\":\"$index\",\"alias\":\"$alias\"}}]}"
+      alias_body="{\"actions\":[{\"add\":{\"index\":\"$index\",\"alias\":\"$alias\",\"filter\":{\"term\":{\"deleted\":false}}}}]}"
     fi
     curl --fail --silent --show-error \
       -X POST "$url/_aliases" \

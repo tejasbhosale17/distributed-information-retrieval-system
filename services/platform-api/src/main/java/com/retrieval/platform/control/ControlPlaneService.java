@@ -39,14 +39,18 @@ public class ControlPlaneService {
     private final JdbcTemplate db;
     private final ObjectMapper json;
     private final String indexName;
+    private final int indexingTimeoutSeconds;
     private final TransactionTemplate transactions;
 
     public ControlPlaneService(JdbcTemplate db, ObjectMapper json, TransactionTemplate transactions,
-            @Value("${control-plane.index-name:documents-indexer-v2}") String indexName) {
+            @Value("${control-plane.index-name:documents-indexer-v2}") String indexName,
+            @Value("${control-plane.recovery.indexing-timeout-seconds:600}") int indexingTimeoutSeconds) {
+        if (indexingTimeoutSeconds < 1) throw new IllegalArgumentException("Indexing timeout must be positive");
         this.db = db;
         this.json = json;
         this.transactions = transactions;
         this.indexName = indexName;
+        this.indexingTimeoutSeconds = indexingTimeoutSeconds;
     }
 
     @Transactional(readOnly = true)
@@ -129,7 +133,9 @@ public class ControlPlaneService {
         }
         UUID priorReplay = (UUID) failed.get("replayed_by_job_id");
         if (priorReplay != null) {
-            UUID priorEvent = db.queryForObject("SELECT id FROM outbox_events WHERE job_id=?", UUID.class, priorReplay);
+            UUID priorEvent = db.queryForObject("""
+                    SELECT id FROM outbox_events WHERE job_id=? ORDER BY created_at, id LIMIT 1
+                    """, UUID.class, priorReplay);
             return Map.of("jobId", priorReplay, "sourceJobId", failedJobId,
                     "state", db.queryForObject("SELECT state FROM ingestion_jobs WHERE id=?", String.class, priorReplay),
                     "eventId", priorEvent, "replayed", true);
@@ -372,25 +378,32 @@ public class ControlPlaneService {
         List<ExpiredJob> expired = db.query("""
                 SELECT id, document_id, document_version, state, attempt, max_attempts
                 FROM ingestion_jobs
-                WHERE state IN ('PROCESSING','INDEXING') AND lease_expires_at <= now()
-                ORDER BY lease_expires_at
+                WHERE (state='PROCESSING' AND lease_expires_at <= now())
+                   OR (state='INDEXING'
+                       AND COALESCE(lease_expires_at, updated_at + (? * interval '1 second')) <= now())
+                ORDER BY COALESCE(lease_expires_at, updated_at)
                 LIMIT 100
                 FOR UPDATE SKIP LOCKED
                 """, (rs, row) -> new ExpiredJob(rs.getObject("id", UUID.class),
                 rs.getObject("document_id", UUID.class), rs.getInt("document_version"),
-                rs.getString("state"), rs.getInt("attempt"), rs.getInt("max_attempts")));
+                rs.getString("state"), rs.getInt("attempt"), rs.getInt("max_attempts")), indexingTimeoutSeconds);
         for (ExpiredJob job : expired) {
             boolean exhausted = job.attempt() >= job.maxAttempts();
             String target = exhausted ? "FAILED" : "RETRY_WAIT";
             long delay = exhausted ? 0 : retryDelayMs(job.attempt());
+            if (!exhausted && INDEXING.equals(job.state())) {
+                enqueueIndexingRetry(job.id());
+            }
+            String reason = INDEXING.equals(job.state()) ? "indexing deadline expired" : "worker lease expired";
             db.update("""
                     UPDATE ingestion_jobs SET state=?, lease_owner=NULL, lease_token=NULL, lease_expires_at=NULL,
                            next_attempt_at=CASE WHEN ?='RETRY_WAIT' THEN now() + (? * interval '1 millisecond') ELSE NULL END,
-                           last_error_code='LEASE_EXPIRED', last_error_message='Worker lease expired before completion',
+                           last_error_code=?, last_error_message=?,
                            completed_at=CASE WHEN ?='FAILED' THEN now() ELSE NULL END, updated_at=now()
                     WHERE id=?
-                    """, target, target, delay, target, job.id());
-            insertHistory(job.id(), job.state(), target, "worker lease expired", job.attempt());
+                    """, target, target, delay, INDEXING.equals(job.state()) ? "INDEXING_TIMEOUT" : "LEASE_EXPIRED",
+                    reason, target, job.id());
+            insertHistory(job.id(), job.state(), target, reason, job.attempt());
             if (exhausted) {
                 db.update("UPDATE documents SET status='FAILED', updated_at=now() WHERE id=? AND current_version=?",
                         job.documentId(), job.version());
@@ -398,6 +411,18 @@ public class ControlPlaneService {
             log.atWarn().addKeyValue("jobId", job.id()).addKeyValue("attempt", job.attempt())
                     .addKeyValue("state", target).log("Expired job lease recovered");
         }
+    }
+
+    private void enqueueIndexingRetry(UUID jobId) {
+        UUID eventId = UUID.randomUUID();
+        int inserted = db.update("""
+                INSERT INTO outbox_events(id,event_type,aggregate_id,partition_key,document_version,job_id,payload,created_at)
+                SELECT ?, event_type, aggregate_id, partition_key, document_version, job_id,
+                       jsonb_set(jsonb_set(payload, '{eventId}', to_jsonb(cast(? as text))),
+                                 '{occurredAt}', to_jsonb(cast(? as text))), now()
+                FROM outbox_events WHERE job_id=? ORDER BY created_at DESC, id DESC LIMIT 1
+                """, eventId, eventId.toString(), java.time.Instant.now().toString(), jobId);
+        if (inserted != 1) throw new IllegalStateException("Cannot retry indexing without an ingestion event");
     }
 
     @KafkaListener(topics = "${control-plane.processing-topic:document.processing.completed.v1}",
@@ -451,11 +476,12 @@ public class ControlPlaneService {
         }
         if (target.equals(current)) return;
         int changed = db.update("""
-                UPDATE ingestion_jobs SET state=?, lease_owner=NULL, lease_token=NULL, lease_expires_at=NULL,
+                UPDATE ingestion_jobs SET state=?, lease_owner=NULL, lease_token=NULL,
+                       lease_expires_at=CASE WHEN ?='INDEXING' THEN now() + (? * interval '1 second') ELSE NULL END,
                        next_attempt_at=NULL, last_error_code=NULL, last_error_message=NULL,
                        completed_at=CASE WHEN ?='COMPLETED' THEN now() ELSE NULL END, updated_at=now()
                 WHERE id=? AND state=? AND attempt=?
-                """, target, target, jobId, current, attempt);
+                """, target, target, indexingTimeoutSeconds, target, jobId, current, attempt);
         if (changed == 1) {
             insertHistory(jobId, current, target, "control event acknowledged", attempt);
             if ("COMPLETED".equals(target)) {
