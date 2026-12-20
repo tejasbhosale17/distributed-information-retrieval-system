@@ -7,9 +7,12 @@ src/distributed_retrieval_document_worker.egg-info/top_level.txt
 src/document_worker/__init__.py
 src/document_worker/__main__.py
 src/document_worker/consumer.py
+src/document_worker/embeddings.py
 src/document_worker/errors.py
 src/document_worker/events.py
 src/document_worker/extractors.py
+src/document_worker/init_bucket.py
+src/document_worker/metrics.py
 src/document_worker/pipeline.py
 src/document_worker/processing.py
 src/document_worker/settings.py

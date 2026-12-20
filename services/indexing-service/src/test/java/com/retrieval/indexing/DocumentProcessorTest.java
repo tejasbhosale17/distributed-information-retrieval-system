@@ -7,6 +7,8 @@ import static org.mockito.Mockito.*;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.micrometer.core.instrument.Metrics;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -93,11 +95,20 @@ class DocumentProcessorTest {
         event.put("eventId", "bfcbb31f-f386-41a3-82b5-31d114480ae5");
         event.put("jobId", "cfcbb31f-f386-41a3-82b5-31d114480ae5");
         event.put("jobAttempt", 2);
-        org.mockito.InOrder order = inOrder(index, completionPublisher, acknowledgment);
-        consume(event.toString(), ID);
-        order.verify(index).writeBatch(anyList());
-        order.verify(completionPublisher).publish(any(JsonNode.class), any(OpenSearchIndex.Document.class));
-        order.verify(acknowledgment).acknowledge();
+        var registry = new SimpleMeterRegistry();
+        Metrics.addRegistry(registry);
+        try {
+            double before = registry.counter("retrieval.index.completions").count();
+            org.mockito.InOrder order = inOrder(index, completionPublisher, acknowledgment);
+            consume(event.toString(), ID);
+            order.verify(index).writeBatch(anyList());
+            order.verify(completionPublisher).publish(any(JsonNode.class), any(OpenSearchIndex.Document.class));
+            order.verify(acknowledgment).acknowledge();
+            assertThat(registry.counter("retrieval.index.completions").count()).isEqualTo(before + 1);
+        } finally {
+            Metrics.removeRegistry(registry);
+            registry.close();
+        }
     }
 
     @Test

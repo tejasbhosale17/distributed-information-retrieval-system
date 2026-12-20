@@ -12,6 +12,7 @@ from aiokafka.structs import OffsetAndMetadata, TopicPartition
 
 from .errors import EventValidationError, LeaseLost, WorkerError
 from .events import IngestionEvent
+from .metrics import DEAD_LETTERS, PROCESSED, PROCESSING, RETRIES
 from .processing import process_document
 from .settings import Settings
 
@@ -155,6 +156,7 @@ async def _handle_record(
                     key=str(event.document_id).encode("utf-8"),
                     value=json.dumps(output, separators=(",", ":"), ensure_ascii=False).encode("utf-8"),
                 )
+                PROCESSED.inc()
                 await asyncio.to_thread(
                     store.record, settings.consumer_group, event, "PROCESSING_PUBLISHED",
                     None, event.job_id, lease.token,
@@ -332,6 +334,8 @@ async def _handle_record(
                     "utf-8"
                 ),
             )
+            PROCESSED.inc()
+            PROCESSING.observe(duration_ms / 1000)
             await asyncio.to_thread(
                 store.record,
                 settings.consumer_group,
@@ -346,6 +350,8 @@ async def _handle_record(
                 "Document processing completed",
                 extra={
                     "event_id": str(event.event_id),
+                    "correlation_id": event.correlation_id,
+                    "job_id": str(event.job_id),
                     "document_id": str(event.document_id),
                     "document_version": event.document_version,
                     "chunk_count": len(processed.chunk_ids),
@@ -392,10 +398,13 @@ async def _handle_record(
             return
 
         delay = _retry_delay(attempt)
+        RETRIES.inc()
         log.warning(
             "Document processing attempt will be retried",
             extra={
                 "event_id": str(event.event_id),
+                "correlation_id": event.correlation_id,
+                "job_id": str(event.job_id),
                 "document_id": str(event.document_id),
                 "document_version": event.document_version,
                 "attempt": attempt,
@@ -437,6 +446,7 @@ async def _publish_failure(
             "utf-8"
         ),
     )
+    DEAD_LETTERS.inc()
     await asyncio.to_thread(
         store.record, settings.consumer_group, event, "DEAD_LETTERED",
         None, event.job_id, lease.token,
@@ -446,6 +456,8 @@ async def _publish_failure(
         "Document event sent to dead letter topic",
         extra={
             "event_id": str(event.event_id),
+            "correlation_id": event.correlation_id,
+            "job_id": str(event.job_id),
             "document_id": str(event.document_id),
             "document_version": event.document_version,
             "attempt": attempt,
@@ -485,6 +497,7 @@ async def _dead_letter_invalid_record(
         value=value,
         headers=[("failure", f"{failure.code}:{failure}".encode("utf-8"))],
     )
+    DEAD_LETTERS.inc()
 
 
 async def _commit(record: Any, consumer: Any) -> None:

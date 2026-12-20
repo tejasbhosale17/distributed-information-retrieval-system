@@ -8,6 +8,7 @@ from aiokafka.structs import TopicPartition
 from botocore.exceptions import ClientError
 from document_worker.errors import WorkerError
 from document_worker.events import IngestionEvent
+from prometheus_client import REGISTRY
 from document_worker.init_bucket import ensure_bucket
 from document_worker.processing import compute_simhash, tokenize
 from document_worker.storage import S3DocumentStorage
@@ -93,6 +94,8 @@ def test_bucket_initializer_does_not_hide_access_errors():
 async def test_success_emits_contract_event_and_commits_after_receipt(
     worker_settings,
 ):
+    processed_before = REGISTRY.get_sample_value("retrieval_worker_processed_total")
+    durations_before = REGISTRY.get_sample_value("retrieval_worker_processing_seconds_count")
     content = b"Distributed retrieval processes documents for reliable search."
     record = build_ingestion_record(content, document_version=4)
     store = InMemoryStore(
@@ -124,6 +127,8 @@ async def test_success_emits_contract_event_and_commits_after_receipt(
     assert output["payload"]["exactDuplicate"] is False
     assert (worker_settings.consumer_group, IngestionEvent.from_bytes(record.value).event_id) in store.receipts
     assert len(consumer.commits) == 1
+    assert REGISTRY.get_sample_value("retrieval_worker_processed_total") == processed_before + 1
+    assert REGISTRY.get_sample_value("retrieval_worker_processing_seconds_count") == durations_before + 1
 
 
 async def test_duplicate_receipt_skips_storage_and_publication(worker_settings):
@@ -324,6 +329,8 @@ async def test_completed_event_reports_exact_and_near_duplicate_match(
 
 
 async def test_retry_exhaustion_emits_dlt_before_committing(worker_settings):
+    retries_before = REGISTRY.get_sample_value("retrieval_worker_retries_total")
+    dlt_before = REGISTRY.get_sample_value("retrieval_worker_dead_letters_total")
     content = b"retry then dead letter"
     record = build_ingestion_record(content)
     worker_settings = worker_settings.__class__(
@@ -358,6 +365,8 @@ async def test_retry_exhaustion_emits_dlt_before_committing(worker_settings):
     assert failure["code"] == "OBJECT_STORAGE_UNAVAILABLE"
     assert (worker_settings.consumer_group, IngestionEvent.from_bytes(record.value).event_id) in store.receipts
     assert len(consumer.commits) == 1
+    assert REGISTRY.get_sample_value("retrieval_worker_retries_total") == retries_before + 1
+    assert REGISTRY.get_sample_value("retrieval_worker_dead_letters_total") == dlt_before + 1
 
 
 async def test_offset_is_not_committed_when_output_publish_fails(worker_settings):

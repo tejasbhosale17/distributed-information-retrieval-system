@@ -1,0 +1,9 @@
+{
+  "uid":"retrieval-ingestion","title":"Document ingestion pipeline","schemaVersion":39,"version":1,"refresh":"10s","time":{"from":"now-1h","to":"now"},
+  "panels":[
+    {"id":1,"title":"Ingestion events per second","type":"timeseries","gridPos":{"x":0,"y":0,"w":12,"h":8},"datasource":{"type":"prometheus","uid":"prometheus"},"targets":[{"refId":"A","expr":"sum(clamp_min(rate(kafka_topic_partition_current_offset{topic=\"document.ingestion.requested.v1\"}[5m]), 0))"}]},
+    {"id":2,"title":"Index completion events per second","type":"timeseries","gridPos":{"x":12,"y":0,"w":12,"h":8},"datasource":{"type":"prometheus","uid":"prometheus"},"targets":[{"refId":"A","expr":"sum(rate(retrieval_index_completions_total[5m]))"}]},
+    {"id":3,"title":"Worker processed events","type":"timeseries","gridPos":{"x":0,"y":8,"w":12,"h":8},"datasource":{"type":"prometheus","uid":"prometheus"},"targets":[{"refId":"A","expr":"sum(rate(retrieval_worker_processed_total[5m]))"}]},
+    {"id":4,"title":"Processing p95 (seconds)","type":"timeseries","gridPos":{"x":12,"y":8,"w":12,"h":8},"datasource":{"type":"prometheus","uid":"prometheus"},"targets":[{"refId":"A","expr":"histogram_quantile(0.95, sum by (le) (rate(retrieval_worker_processing_seconds_bucket[5m])))"}]}
+  ]
+}

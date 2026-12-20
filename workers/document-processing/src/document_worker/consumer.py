@@ -1,11 +1,14 @@
 import asyncio
 import logging
+import os
 import signal
 
 import boto3
 from aiokafka import AIOKafkaConsumer, AIOKafkaProducer
 from botocore.config import Config
+from prometheus_client import start_http_server
 
+from .metrics import READY
 from .pipeline import handle_record
 from .settings import Settings
 from .embeddings import EmbeddingClient
@@ -16,6 +19,9 @@ log = logging.getLogger(__name__)
 
 
 async def run_worker(settings: Settings) -> None:
+    metrics_port = int(os.getenv("WORKER_METRICS_PORT", "0"))
+    if not 0 <= metrics_port <= 65535:
+        raise ValueError("WORKER_METRICS_PORT must be between 0 and 65535")
     embedding_client = EmbeddingClient(
         base_url=settings.embedding_service_url,
         timeout_seconds=settings.embedding_request_timeout_seconds,
@@ -61,11 +67,15 @@ async def run_worker(settings: Settings) -> None:
 
     producer_started = False
     consumer_started = False
+    metrics_server = None
     try:
+        if metrics_port:
+            metrics_server, _ = start_http_server(metrics_port, addr=os.getenv("WORKER_METRICS_ADDRESS", "127.0.0.1"))
         await producer.start()
         producer_started = True
         await consumer.start()
         consumer_started = True
+        READY.set(1)
         log.info(
             "Document worker started",
             extra={
@@ -93,6 +103,7 @@ async def run_worker(settings: Settings) -> None:
                 if stopping.is_set():
                     break
     finally:
+        READY.set(0)
         log.info("Document worker stopping")
         try:
             if consumer_started:
@@ -106,6 +117,9 @@ async def run_worker(settings: Settings) -> None:
                     s3.close()
                 finally:
                     embedding_client.close()
+                    if metrics_server is not None:
+                        metrics_server.shutdown()
+                        metrics_server.server_close()
 
 
 def configure_logging() -> None:

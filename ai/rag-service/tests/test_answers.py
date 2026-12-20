@@ -32,6 +32,11 @@ def test_app_lifecycle_without_search_or_provider():
     with TestClient(create_app(Settings())) as client:
         assert client.get("/health/live").json() == {"status": "alive"}
         assert client.post("/api/v1/answers", json={"question": "Q"}).status_code == 401
+        response = client.get("/sensitive-user-identifier", headers={"X-Correlation-ID": "trace-123"})
+        assert response.headers["X-Correlation-ID"] == "trace-123"
+        metrics = client.get("/metrics").text
+        assert 'route="unmatched",status="404"' in metrics
+        assert "sensitive-user-identifier" not in metrics
 
 
 @pytest.mark.asyncio

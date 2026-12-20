@@ -38,7 +38,7 @@ class InfrastructureConfiguration {
         return http.csrf(csrf -> csrf.disable())
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
-                        .requestMatchers("/actuator/health", "/actuator/health/**").permitAll()
+                        .requestMatchers("/actuator/health", "/actuator/health/**", "/actuator/prometheus").permitAll()
                         .requestMatchers("/api/v1/control/**").hasAuthority("SCOPE_control.admin")
                         .requestMatchers(org.springframework.http.HttpMethod.GET, "/api/v1/documents/**")
                         .hasAuthority("SCOPE_documents.read")

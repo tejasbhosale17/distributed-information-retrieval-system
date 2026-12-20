@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpStatus;
@@ -49,7 +50,12 @@ class CorrelationFilter extends OncePerRequestFilter {
         if (id == null || !id.matches("[A-Za-z0-9._-]{1,128}")) id = UUID.randomUUID().toString();
         request.setAttribute(ApiErrors.HEADER, id);
         response.setHeader(ApiErrors.HEADER, id);
-        chain.doFilter(request, response);
+        MDC.put("correlationId", id);
+        try {
+            chain.doFilter(request, response);
+        } finally {
+            MDC.remove("correlationId");
+        }
     }
 }
 

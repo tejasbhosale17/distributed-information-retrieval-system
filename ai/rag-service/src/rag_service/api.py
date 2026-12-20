@@ -1,12 +1,30 @@
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+import json
+import logging
+import re
+import sys
+import time
 from typing import Literal
+import uuid
 
 import httpx
-from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi import FastAPI, Header, HTTPException, Request, Response
+from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .dependencies import ChatProvider, DependencyFailure, Provider, cited_evidence, post_json, select_evidence
 from .settings import Settings
+
+REQUESTS = Counter("retrieval_rag_http_requests", "RAG HTTP requests", ("route", "method", "status"))
+DURATION = Histogram("retrieval_rag_http_request_seconds", "RAG HTTP request duration", ("route", "method"))
+log = logging.getLogger("rag.requests")
+log.setLevel(logging.INFO)
+if not log.handlers:
+    handler = logging.StreamHandler(sys.stdout)
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    log.addHandler(handler)
+log.propagate = False
 
 
 class AnswerRequest(BaseModel):
@@ -56,6 +74,35 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
     app = FastAPI(title="Optional RAG service", lifespan=lifespan)
     app.state.client = client
 
+    @app.middleware("http")
+    async def observe(request: Request, call_next):
+        if request.url.path == "/metrics":
+            return await call_next(request)
+        correlation_id = request.headers.get("X-Correlation-ID", "")
+        if not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", correlation_id):
+            correlation_id = str(uuid.uuid4())
+        request.state.correlation_id = correlation_id
+        start = time.monotonic()
+        status = 500
+        method = request.method if request.method in {"GET", "POST"} else "OTHER"
+        try:
+            response = await call_next(request)
+            status = response.status_code
+            response.headers["X-Correlation-ID"] = correlation_id
+            return response
+        finally:
+            route = getattr(request.scope.get("route"), "path", "unmatched")
+            elapsed = time.monotonic() - start
+            REQUESTS.labels(route, method, str(status)).inc()
+            DURATION.labels(route, method).observe(elapsed)
+            log.info(json.dumps({"timestamp": datetime.now(timezone.utc).isoformat(),
+                                 "event": "http_request", "correlation_id": correlation_id,
+                                 "route": route, "method": method, "status": status, "duration_seconds": elapsed}))
+
+    @app.get("/metrics", include_in_schema=False)
+    async def metrics() -> Response:
+        return Response(content=generate_latest(), headers={"Content-Type": CONTENT_TYPE_LATEST})
+
     @app.get("/health/live")
     async def live() -> dict[str, str]:
         return {"status": "alive"}
@@ -75,7 +122,7 @@ def create_app(settings: Settings | None = None, client: httpx.AsyncClient | Non
             raise HTTPException(status_code=503, detail="RAG service is not ready")
         try:
             result = await post_json(http, config.search_url.rstrip("/") + "/api/v1/search/hybrid",
-                {"Authorization": authorization}, {"query": body.question, "mode": "HYBRID",
+                {"Authorization": authorization, "X-Correlation-ID": request.state.correlation_id}, {"query": body.question, "mode": "HYBRID",
                 "size": config.max_sources, "from": 0, "highlight": True, "explain": False},
                 config.search_timeout, "search")
             evidence = select_evidence(result, config, body.maxContextTokens or config.max_context_tokens)

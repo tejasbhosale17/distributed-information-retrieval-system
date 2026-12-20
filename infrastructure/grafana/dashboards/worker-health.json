@@ -1,0 +1,9 @@
+{
+  "uid":"retrieval-workers","title":"Worker and Kafka health","schemaVersion":39,"version":1,"refresh":"10s","time":{"from":"now-1h","to":"now"},
+  "panels":[
+    {"id":1,"title":"Worker readiness and scrape availability","type":"timeseries","gridPos":{"x":0,"y":0,"w":12,"h":8},"datasource":{"type":"prometheus","uid":"prometheus"},"targets":[{"refId":"A","expr":"retrieval_worker_ready","legendFormat":"consumer started"},{"refId":"B","expr":"up{job=\"document-worker\"}","legendFormat":"scrape up"}]},
+    {"id":2,"title":"Kafka consumer lag by group and topic","type":"timeseries","gridPos":{"x":12,"y":0,"w":12,"h":8},"datasource":{"type":"prometheus","uid":"prometheus"},"targets":[{"refId":"A","expr":"sum by (consumergroup, topic) (kafka_consumergroup_lag)","legendFormat":"{{consumergroup}} {{topic}}"}]},
+    {"id":3,"title":"Worker resident memory (bytes)","type":"timeseries","gridPos":{"x":0,"y":8,"w":12,"h":8},"datasource":{"type":"prometheus","uid":"prometheus"},"targets":[{"refId":"A","expr":"process_resident_memory_bytes{job=\"document-worker\"}"}]},
+    {"id":4,"title":"Worker CPU seconds per second","type":"timeseries","gridPos":{"x":12,"y":8,"w":12,"h":8},"datasource":{"type":"prometheus","uid":"prometheus"},"targets":[{"refId":"A","expr":"rate(process_cpu_seconds_total{job=\"document-worker\"}[5m])"}]}
+  ]
+}

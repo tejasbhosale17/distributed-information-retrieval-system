@@ -339,7 +339,12 @@ The system provides at-least-once delivery. It does not claim exactly-once end-t
 
 A lightweight Compose `dev` profile starts PostgreSQL 16.6, Kafka 3.8.0 on a single KRaft broker, Redis 7.4.1, OpenSearch 2.19.1 single-node and MinIO. Kafka topics, the initial OpenSearch template/index/aliases, and the document bucket are provisioned by idempotent one-shot initialization services. The profile also builds and starts the Python `document-worker`; the Java platform API remains a host-run service. The optional benchmark Compose overlay increases infrastructure resource limits and JVM heaps but does not start application containers. See `docs/infrastructure/local-development.md` and `docs/infrastructure/document-worker.md` for setup and worker details.
 
-A full benchmark profile adds Grafana, Prometheus, Kafka UI optional, more resource limits and larger heap/configuration. Kubernetes manifests come after Compose is validated.
+The optional `observability` Compose profile runs Prometheus, Grafana and a
+Kafka exporter independently of the application. The benchmark profile raises
+infrastructure resource limits; it does not automatically start monitoring.
+Java metrics endpoints are opt-in, while Python endpoints are network-isolated.
+See `docs/infrastructure/observability.md` for scrape topology, bounded labels
+and limitations. Kubernetes manifests come after Compose is validated.
 
 Baseline laptop limits: 6–8 CPU cores, 16 GB RAM. OpenSearch and ML model startup should be the first resources reduced in low-memory mode.
 

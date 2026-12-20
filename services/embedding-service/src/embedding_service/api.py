@@ -1,9 +1,28 @@
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, HTTPException, Request
+from datetime import datetime, timezone
+import json
+import logging
+import re
+import sys
+import time
+import uuid
+
+from fastapi import FastAPI, HTTPException, Request, Response
+from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
 from pydantic import BaseModel, ConfigDict, Field
 
 from .encoder import Encoder, ModelInfo, SentenceTransformerEncoder
 from .settings import Settings
+
+REQUESTS = Counter("retrieval_embedding_http_requests", "Embedding HTTP requests", ("route", "method", "status"))
+DURATION = Histogram("retrieval_embedding_http_request_seconds", "Embedding HTTP request duration", ("route", "method"))
+log = logging.getLogger("embedding.requests")
+log.setLevel(logging.INFO)
+if not log.handlers:
+    handler = logging.StreamHandler(sys.stdout)
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    log.addHandler(handler)
+log.propagate = False
 
 
 class TextBatch(BaseModel):
@@ -50,6 +69,34 @@ def create_app(settings: Settings | None = None, encoder: Encoder | None = None)
     )
     application.state.encoder = encoder
     application.state.settings = config
+
+    @application.middleware("http")
+    async def observe(request: Request, call_next):
+        if request.url.path == "/metrics":
+            return await call_next(request)
+        correlation_id = request.headers.get("X-Correlation-ID", "")
+        if not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", correlation_id):
+            correlation_id = str(uuid.uuid4())
+        start = time.monotonic()
+        status = 500
+        method = request.method if request.method in {"GET", "POST"} else "OTHER"
+        try:
+            response = await call_next(request)
+            status = response.status_code
+            response.headers["X-Correlation-ID"] = correlation_id
+            return response
+        finally:
+            route = getattr(request.scope.get("route"), "path", "unmatched")
+            elapsed = time.monotonic() - start
+            REQUESTS.labels(route, method, str(status)).inc()
+            DURATION.labels(route, method).observe(elapsed)
+            log.info(json.dumps({"timestamp": datetime.now(timezone.utc).isoformat(),
+                                 "event": "http_request", "correlation_id": correlation_id,
+                                 "route": route, "method": method, "status": status, "duration_seconds": elapsed}))
+
+    @application.get("/metrics", include_in_schema=False)
+    def metrics() -> Response:
+        return Response(content=generate_latest(), headers={"Content-Type": CONTENT_TYPE_LATEST})
 
     def ready_encoder(request: Request) -> Encoder:
         current = request.app.state.encoder

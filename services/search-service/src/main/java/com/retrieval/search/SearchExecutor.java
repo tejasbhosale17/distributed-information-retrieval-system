@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.HashSet;
 import java.util.Set;
+import io.micrometer.core.instrument.Metrics;
 import org.springframework.security.authentication.AnonymousAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Component;
@@ -48,6 +49,8 @@ class SearchExecutor {
                 k, bm, sem, p.model(), p.revision(), p.dimension(), search.opensearchUrl(), search.readAlias(), p.indexGeneration(),
                 search.titleBoost(), search.contentBoost(), subject, scopes));
         SearchResponse cached = cache.get(key);
+        Metrics.counter("retrieval.search.cache.lookups", "result",
+                key == null ? "bypass" : cached != null && mode.name().equals(cached.mode()) ? "hit" : "miss").increment();
         if (cached != null && mode.name().equals(cached.mode()))
             return new SearchResponse(id, cached.mode(), cached.tookMs(), "HIT", cached.total(), cached.hits(), cached.ranking());
         SearchResponse result;

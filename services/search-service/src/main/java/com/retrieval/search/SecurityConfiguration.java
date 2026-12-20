@@ -39,7 +39,8 @@ class SecurityConfiguration {
     SecurityFilterChain security(HttpSecurity http, ObjectMapper mapper) throws Exception {
         return http.csrf(csrf -> csrf.disable())
                 .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
-                .authorizeHttpRequests(a -> a.requestMatchers("/api/v1/search", "/api/v1/search/**")
+                .authorizeHttpRequests(a -> a.requestMatchers("/actuator/health", "/actuator/health/**", "/actuator/prometheus")
+                        .permitAll().requestMatchers("/api/v1/search", "/api/v1/search/**")
                         .hasAuthority("SCOPE_search.read").anyRequest().hasAuthority("SCOPE_search.read"))
                 .exceptionHandling(e -> e.authenticationEntryPoint((req, res, ex) ->
                                 ApiErrors.write(mapper, req, res, 401, "UNAUTHENTICATED", "Authentication required", false))

@@ -25,8 +25,12 @@ async def test_health_model_and_batched_document_embeddings(settings, fake_encod
         response = await client.post(
             "/v1/embeddings/documents",
             json={"texts": ["first document", "second document"]},
+            headers={"X-Correlation-ID": "trace-123"},
         )
+        metrics = (await client.get("/metrics")).text
     assert response.status_code == 200
+    assert response.headers["X-Correlation-ID"] == "trace-123"
+    assert 'route="/v1/embeddings/documents",status="200"' in metrics
     assert len(response.json()["embeddings"]) == 2
     assert response.json()["dimension"] == 3
 

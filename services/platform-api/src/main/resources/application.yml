@@ -59,7 +59,13 @@ control-plane:
   opensearch-username: ${OPENSEARCH_USERNAME:}
   opensearch-password: ${OPENSEARCH_PASSWORD:}
 management:
+  server:
+    port: ${MANAGEMENT_PORT:}
   endpoints:
     web:
       exposure:
-        include: health
+        include: ${MANAGEMENT_ENDPOINTS:health}
+  metrics:
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true

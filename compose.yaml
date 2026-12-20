@@ -289,6 +289,8 @@ services:
       EMBEDDING_REQUEST_TIMEOUT_SECONDS: ${EMBEDDING_REQUEST_TIMEOUT_SECONDS:-60}
       WORKER_EMBEDDING_BATCH_SIZE: ${WORKER_EMBEDDING_BATCH_SIZE:-32}
       EMBEDDING_DIMENSION: ${EMBEDDING_DIMENSION:-384}
+      WORKER_METRICS_PORT: 9464
+      WORKER_METRICS_ADDRESS: 0.0.0.0
     depends_on:
       postgres:
         condition: service_healthy
@@ -303,6 +305,63 @@ services:
         limits:
           cpus: "0.75"
           memory: 768M
+    networks: [retrieval-net]
+
+  kafka-exporter:
+    image: danielqsj/kafka-exporter:v1.8.0
+    profiles: [observability]
+    command: ["--kafka.server=kafka:9092", "--topic.filter=^document\\..*", "--group.filter=^(document-worker-v1|indexing-service-v1|platform-control-plane-v1)$"]
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits: {cpus: "0.5", memory: 256M}
+    networks: [retrieval-net]
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    profiles: [observability]
+    restart: unless-stopped
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/prometheus", "--storage.tsdb.retention.time=7d"]
+    ports:
+      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./infrastructure/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:9090/-/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 512M}
+    networks: [retrieval-net]
+
+  grafana:
+    image: grafana/grafana:11.3.1
+    profiles: [observability]
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-replace-with-a-local-grafana-password}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./infrastructure/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infrastructure/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:3000/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits: {cpus: "0.5", memory: 384M}
     networks: [retrieval-net]
 
 networks:
@@ -323,3 +382,7 @@ volumes:
     name: distributed-retrieval-minio
   embedding-model-cache:
     name: distributed-retrieval-embedding-model-cache
+  prometheus-data:
+    name: distributed-retrieval-prometheus
+  grafana-data:
+    name: distributed-retrieval-grafana

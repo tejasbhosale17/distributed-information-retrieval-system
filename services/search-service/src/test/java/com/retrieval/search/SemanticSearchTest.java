@@ -70,6 +70,8 @@ class SemanticSearchTest {
         return new SearchResponse.Hit(id, 1, null, null, null, 1, null, null, null, null);
     }
     @Test void redisFailureBypassesAndProgrammingErrorsAreNotMasked() {
+        var registry = new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
+        io.micrometer.core.instrument.Metrics.addRegistry(registry);
         SemanticProperties p = properties("http://localhost:8000", "redis://127.0.0.1:1", "generation");
         SearchCache cache = new SearchCache(p, new ObjectMapper());
         try {
@@ -81,6 +83,7 @@ class SemanticSearchTest {
                             "aud", 3, 1, Duration.ofSeconds(1), Duration.ofSeconds(1)));
             var auth = UsernamePasswordAuthenticationToken.authenticated("alice", "", List.of(new SimpleGrantedAuthority("SCOPE_search.read")));
             assertThat(executor.run(r, SearchRequest.Mode.KEYWORD, false, "new", auth).cache()).isEqualTo("BYPASS");
+            assertThat(registry.counter("retrieval.search.cache.lookups", "result", "miss").count()).isEqualTo(1);
             verify(client).search(any(), anyBoolean(), eq("new"));
             SearchCache broken = mock(SearchCache.class);
             when(broken.key(any())).thenThrow(new IllegalStateException("programming error"));
@@ -89,7 +92,11 @@ class SemanticSearchTest {
                             "aud", 3, 1, Duration.ofSeconds(1), Duration.ofSeconds(1)));
             assertThatThrownBy(() -> bad.run(r, SearchRequest.Mode.KEYWORD, false, "new", auth))
                     .isInstanceOf(IllegalStateException.class);
-        } finally { cache.close(); }
+        } finally {
+            cache.close();
+            io.micrometer.core.instrument.Metrics.removeRegistry(registry);
+            registry.close();
+        }
     }
     @Test void transportAndGenerationAreValidated() {
         assertThatThrownBy(() -> properties("http://remote.example:8000", "", ""))

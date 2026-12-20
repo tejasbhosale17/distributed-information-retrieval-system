@@ -2,6 +2,10 @@
 
 Compose starts the local infrastructure and the Python `document-worker` in the `dev` profile. The Java platform API remains host-run. Configuration follows the approved contracts in `docs/architecture/kafka-topics.md` and `docs/architecture/opensearch-index.md`.
 
+For the independent Prometheus/Grafana monitoring profile, service management
+ports, dashboard setup and security notes, see
+[observability.md](observability.md).
+
 ## Components and local-only access
 
 | Service | Pinned image | Host endpoint | Persistent data |

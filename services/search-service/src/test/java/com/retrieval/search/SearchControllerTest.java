@@ -4,6 +4,7 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 import java.util.List;
@@ -17,13 +18,21 @@ import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
-@SpringBootTest(properties = {"search.issuer=https://issuer.example", "search.audience=search"})
+@SpringBootTest(properties = {"search.issuer=https://issuer.example", "search.audience=search",
+        "management.endpoints.web.exposure.include=health,prometheus"})
 @AutoConfigureMockMvc
+@org.springframework.boot.test.autoconfigure.actuate.observability.AutoConfigureObservability
 class SearchControllerTest {
     @Autowired MockMvc mvc;
     @MockitoBean JwtDecoder decoder;
     @MockitoBean OpenSearchClient client;
     @MockitoBean EmbeddingClient embedding;
+
+    @Test void prometheusEndpointCanBeScrapedWhenExplicitlyEnabled() throws Exception {
+        mvc.perform(get("/actuator/prometheus"))
+                .andExpect(status().isOk())
+                .andExpect(content().string(org.hamcrest.Matchers.containsString("jvm_memory_used_bytes")));
+    }
 
     @Test void requiresAuthenticationAndScope() throws Exception {
         mvc.perform(post("/api/v1/search/keyword").contentType(MediaType.APPLICATION_JSON).content("{\"query\":\"a\"}"))

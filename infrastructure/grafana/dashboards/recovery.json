@@ -1,0 +1,9 @@
+{
+  "uid":"retrieval-recovery","title":"Failure recovery","schemaVersion":39,"version":1,"refresh":"10s","time":{"from":"now-1h","to":"now"},
+  "panels":[
+    {"id":1,"title":"Worker retries per second","type":"timeseries","gridPos":{"x":0,"y":0,"w":12,"h":8},"datasource":{"type":"prometheus","uid":"prometheus"},"targets":[{"refId":"A","expr":"sum(rate(retrieval_worker_retries_total[5m]))"}]},
+    {"id":2,"title":"Indexer retry attempts per second","type":"timeseries","gridPos":{"x":12,"y":0,"w":12,"h":8},"datasource":{"type":"prometheus","uid":"prometheus"},"targets":[{"refId":"A","expr":"sum(rate(retrieval_index_retries_total[5m]))"}]},
+    {"id":3,"title":"Dead-letter topic events per second","type":"timeseries","gridPos":{"x":0,"y":8,"w":12,"h":8},"datasource":{"type":"prometheus","uid":"prometheus"},"targets":[{"refId":"A","expr":"sum by (topic) (clamp_min(rate(kafka_topic_partition_current_offset{topic=~\"document\\\\.(processing|index)\\\\.dlq\\\\.v1\"}[5m]), 0))","legendFormat":"{{topic}}"}]},
+    {"id":4,"title":"Worker published dead-letter events (total)","type":"timeseries","gridPos":{"x":12,"y":8,"w":12,"h":8},"datasource":{"type":"prometheus","uid":"prometheus"},"targets":[{"refId":"A","expr":"sum(retrieval_worker_dead_letters_total)"}]}
+  ]
+}

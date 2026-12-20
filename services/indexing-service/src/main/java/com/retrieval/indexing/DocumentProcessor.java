@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.micrometer.core.instrument.Metrics;
 import java.util.HashSet;
 import java.util.ArrayList;
 import java.util.List;
@@ -14,9 +15,13 @@ import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.springframework.kafka.support.Acknowledgment;
 import org.springframework.kafka.listener.BatchListenerFailedException;
 import org.springframework.stereotype.Component;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 
 @Component
 class DocumentProcessor {
+    private static final Logger log = LoggerFactory.getLogger(DocumentProcessor.class);
     private static final Pattern SHA = Pattern.compile("[0-9a-f]{64}");
     private static final Pattern MODEL_REVISION = Pattern.compile("[0-9a-f]{40}");
     private final ObjectMapper mapper;
@@ -68,7 +73,19 @@ class DocumentProcessor {
     private void publishCompletions(List<PreparedDocument> prepared, int count) throws Exception {
         for (int i = 0; i < count; i++) {
             PreparedDocument item = prepared.get(i);
-            completionPublisher.publish(item.event(), item.document());
+            String correlation = item.event().path("correlationId").asText("");
+            String job = item.event().path("jobId").asText("");
+            if (correlation.matches("[A-Za-z0-9._-]{1,128}")) MDC.put("correlationId", correlation);
+            try {
+                completionPublisher.publish(item.event(), item.document());
+                Metrics.counter("retrieval.index.completions").increment();
+                log.atInfo().addKeyValue("documentId", item.document().id())
+                        .addKeyValue("documentVersion", item.document().version())
+                        .addKeyValue("jobId", job.matches("[A-Za-z0-9._-]{1,128}") ? job : "")
+                        .log("Document indexing completion published");
+            } finally {
+                MDC.remove("correlationId");
+            }
         }
     }
 

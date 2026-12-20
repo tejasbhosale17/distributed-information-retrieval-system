@@ -20,6 +20,8 @@ have working keyword, semantic and hybrid retrieval, including a verified live
 pipeline. Phase 5 remains **in progress** pending relevance evaluation and
 benchmark fixtures. The optional RAG service is implemented independently of
 search; live validation with an actual LLM provider remains outstanding.
+Optional local Prometheus/Grafana monitoring is implemented, but phase 8 remains
+in progress because end-to-end dashboard validation and deployment are incomplete.
 
 ## Phase status
 
@@ -32,7 +34,7 @@ search; live validation with an actual LLM provider remains outstanding.
 | 5. Semantic and hybrid retrieval | In progress | Semantic/hybrid APIs, RRF, scoped Redis cache and end-to-end pipeline verified; ground-truth quality evaluation remains outstanding |
 | 6. Control plane and reliability | In progress | Durable job observers, lease fencing/recovery, replay, DLT inspection, reindex, reconciliation, pause/resume and stats implemented; outage/concurrency/shutdown fault matrix remains incomplete |
 | 7. Optional RAG | In progress | Answer API, authenticated hybrid retrieval and citation validation implemented; live model integration and retrieval/answer quality evaluation remain outstanding |
-| 8. Observability and deployment | Not started | No application dashboards or Kubernetes deployment |
+| 8. Observability and deployment | In progress | Local metrics and five dashboards implemented; full live application dashboard validation and Kubernetes deployment remain |
 | 9. Benchmarking | Not started | No performance or quality results claimed |
 
 ## Implemented ingestion capabilities
@@ -177,8 +179,35 @@ search; live validation with an actual LLM provider remains outstanding.
   claim-level support or resistance to prompt injection. Model-specific
   token counting and quality evaluation are not implemented.
 
+## Implemented local observability
+
+- The optional Compose observability profile provisions Prometheus, Grafana,
+  Kafka exporter, persistent storage and five dashboards. It is not required
+  for search or ingestion.
+- Java Actuator, Python HTTP services and the document worker expose bounded
+  metrics for request latency/errors, cache outcomes, processing, index
+  completions, retries, dead letters, consumer lag, health and resources.
+  Logs include structured correlation identifiers without using them as
+  metric labels.
+- Metrics endpoints are unauthenticated when enabled and must be isolated;
+  Grafana's local password must be replaced. Setup, metric semantics and
+  known limitations are in `docs/infrastructure/observability.md`.
+
 ## Validation results
 
+- Observability checks: worker **38 passed, 1 skipped**, RAG **25 passed**
+  (one dependency deprecation warning), and embedding API **5 passed,
+  1 skipped** using final source in a container. Focused Java tests passed:
+  platform **9**, search **16**, and indexer management/processor/Kafka
+  tests **13**. The latest full Maven attempt was blocked by the local Docker
+  API/Testcontainers compatibility issue; it is not a full-suite success.
+- All Compose profiles passed configuration validation; `promtool` accepted
+  the Prometheus configuration and Grafana provisioned five dashboards. An
+  isolated Kafka smoke workload produced five records and committed one:
+  Prometheus reported lag **4**, shown in Grafana. Prometheus also collected a
+  RAG health request and a successful real 384-D embedding request. Ingestion,
+  index, search and worker dashboards were not validated with live application
+  traffic; the synthetic Kafka series does not demonstrate the full pipeline.
 - RAG Pytest: **25 passed**, including a loopback HTTP round-trip with mock
   search and provider servers, authorization forwarding, context budgets,
   citations, insufficient evidence, timeouts and provider failures. A prompt
@@ -327,6 +356,9 @@ search; live validation with an actual LLM provider remains outstanding.
   scanning and production infrastructure hardening are not implemented.
 - Maven CLI is not on PATH; use the wrapper. Local Kafka is single-broker and
   OpenSearch is single-node, not a production or high-availability deployment.
+- Observability has no alert rules, TLS, long-term retention or Kubernetes
+  deployment. Custom Kafka consumer group names require updating the exporter
+  filter; low-traffic graphs may display no data until samples exist.
 
 ## Files created or modified for ingestion
 
@@ -427,3 +459,15 @@ requests, validation commands and operator recovery procedures.
   `docs/architecture/kafka-topics.md`, `docs/infrastructure/control-plane.md`,
   `docs/infrastructure/document-worker.md` and
   `docs/infrastructure/ingestion-service.md`.
+
+## Files created or modified for observability
+
+- `compose.yaml`, `.env.example`, `infrastructure/prometheus/` and
+  `infrastructure/grafana/` provide the optional local monitoring stack.
+- `services/platform-api/`, `services/indexing-service/`,
+  `services/search-service/`, `services/embedding-service/`,
+  `workers/document-processing/` and `ai/rag-service/` contain metrics,
+  correlation logging, configuration and focused tests.
+- `docs/infrastructure/observability.md`,
+  `docs/infrastructure/local-development.md`, `ARCHITECTURE.md` and this file
+  document setup, security and validation.
