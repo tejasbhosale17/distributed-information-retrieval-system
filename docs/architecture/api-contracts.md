@@ -288,7 +288,7 @@ Unauthenticated requests are not served from cache.
 ```json
 {
   "answer":"...",
-  "citations":[{"documentId":"01J...","chunkId":"01J...","excerpt":"..."}],
+  "citations":[{"id":"S1","documentId":"01J...","documentVersion":4,"chunkId":null,"excerpt":"..."}],
   "sufficientEvidence":true,
   "provider":"local-model-id",
   "warnings":[]
@@ -296,6 +296,12 @@ Unauthenticated requests are not served from cache.
 ```
 
 If evidence is insufficient: HTTP 200 with `sufficientEvidence:false` and no unsupported answer.
+Search's caller bearer token is forwarded to the hybrid endpoint. The current
+search API returns document-level snippets, not chunk IDs; excerpts are
+selected from those snippets and `chunkId` is null. Unknown or absent
+citation IDs fail closed. Citation membership does not establish accuracy or
+entailment. `maxContextTokens` uses an excerpt UTF-8 byte budget rather than
+provider-specific tokenization. See `ai/rag-service/README.md`.
 
 ## Status codes
 

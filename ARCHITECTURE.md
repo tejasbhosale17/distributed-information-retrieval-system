@@ -156,7 +156,16 @@ not own raw ingestion metadata or repoint existing aliases automatically.
 
 ### 3.6 Python `rag-api` (advanced)
 
-Optional FastAPI service. It may call `search-api` but must not bypass search security or write search state. It retrieves evidence, validates citations, applies context limits and calls an interchangeable provider abstraction.
+Optional FastAPI service in `ai/rag-service`. It forwards the caller's bearer
+token to the hybrid search API, selects bounded document-level snippets and
+calls a local or explicitly configured external OpenAI-compatible provider.
+It validates citation identifiers against selected evidence and never writes
+search state. Search remains independent of the service and provider.
+The search API does not expose chunk IDs or full passages; citations contain
+document ID/version and excerpt, with `chunkId: null`. Citation membership
+does not prove answer correctness or entailment. Retrieved text and generated
+answers remain untrusted. See `ai/rag-service/README.md` for security,
+configuration, limitations and the UTF-8 byte-based context budget.
 
 ## 4. Monorepo and Maven structure
 

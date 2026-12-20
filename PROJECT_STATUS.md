@@ -18,7 +18,8 @@ perform physical generation creation or alias switching. Phase 2 remains
 remains **in progress** for controlled v1-to-v2 alias migration. Phases 4 and 5
 have working keyword, semantic and hybrid retrieval, including a verified live
 pipeline. Phase 5 remains **in progress** pending relevance evaluation and
-benchmark fixtures.
+benchmark fixtures. The optional RAG service is implemented independently of
+search; live validation with an actual LLM provider remains outstanding.
 
 ## Phase status
 
@@ -30,7 +31,7 @@ benchmark fixtures.
 | 4. Keyword retrieval | In progress | Keyword API and educational algorithms implemented and verified; date-range and arbitrary JSON metadata filters are not supported by the current index mapping |
 | 5. Semantic and hybrid retrieval | In progress | Semantic/hybrid APIs, RRF, scoped Redis cache and end-to-end pipeline verified; ground-truth quality evaluation remains outstanding |
 | 6. Control plane and reliability | In progress | Durable job observers, lease fencing/recovery, replay, DLT inspection, reindex, reconciliation, pause/resume and stats implemented; outage/concurrency/shutdown fault matrix remains incomplete |
-| 7. Optional RAG | Not started | Optional extension |
+| 7. Optional RAG | In progress | Answer API, authenticated hybrid retrieval and citation validation implemented; live model integration and retrieval/answer quality evaluation remain outstanding |
 | 8. Observability and deployment | Not started | No application dashboards or Kubernetes deployment |
 | 9. Benchmarking | Not started | No performance or quality results claimed |
 
@@ -162,8 +163,28 @@ benchmark fixtures.
   Index DLT failure headers are persisted by the control plane. End-to-end
   delivery remains at least once, not exactly once.
 
+## Implemented optional RAG
+
+- `ai/rag-service` exposes `POST /api/v1/answers`, forwards the caller's bearer
+  token to hybrid search and uses bounded, ordered highlighted snippets as
+  untrusted evidence. It does not write search state or gate core services.
+- Local or explicitly configured external OpenAI-compatible providers are
+  supported through a provider interface. Provider/search deadlines, sanitized
+  dependency errors and insufficient-evidence responses are implemented.
+- Citation IDs must reference selected excerpts; responses include actual
+  document ID and version, but `chunkId` is null because search does not
+  expose chunk IDs. Citation validity is not proof of factual accuracy,
+  claim-level support or resistance to prompt injection. Model-specific
+  token counting and quality evaluation are not implemented.
+
 ## Validation results
 
+- RAG Pytest: **25 passed**, including a loopback HTTP round-trip with mock
+  search and provider servers, authorization forwarding, context budgets,
+  citations, insufficient evidence, timeouts and provider failures. A prompt
+  injection fixture verifies evidence is framed as data and no tools are
+  exposed; it does not demonstrate a real model's resistance. No real LLM
+  provider or live Java hybrid-search integration was run in this phase.
 - Root Maven reactor `.\mvnw.cmd -B -ntp package`: **86 tests, 0 failures,
   4 skipped** across retrieval algorithms, platform API, indexing and search.
   The skipped cases are optional indexing tests; all executed tests passed.
