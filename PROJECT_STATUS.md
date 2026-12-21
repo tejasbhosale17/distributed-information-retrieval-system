@@ -1,6 +1,18 @@
 # Project Status
 
-Last updated: 2026-12-20
+Last updated: 2026-12-21
+
+## CI/CD remediation (2026-12-21)
+
+The failed GitHub Actions run was investigated and the JDK/action pins and
+Python dependencies were updated. The final Java reactor passed locally
+(99 passed, 4 skipped) with documented Docker/MinIO overrides; all six Python
+runtime and CI locks passed pip-audit, and embedding CPU inference passed.
+Java SBOM findings fell from 60 to two **critical** Spring WebMVC advisories;
+the security job remains expected to fail. The earlier code review's statement
+that no critical exploit was established is not a clean dependency scan.
+GitHub has not been rerun. See `CI_CD_REMEDIATION_REPORT.md` for evidence,
+compatibility caveats, remaining blockers and the exact local verification.
 
 ## Current phase
 
@@ -464,8 +476,8 @@ test and README; `tests/indexing-e2e/` test and README;
 - Processing completion clears the worker lease on entry to `INDEXING`.
   Expired indexing deadlines queue a fresh ingestion event or fail at the
   attempt limit; full-pipeline retry is unverified. Observer receipts are
-  inserted before state matching; unmatched events are not reconsidered on
-  redelivery with the same event ID.
+  inserted only after job/version/attempt matching. A regression test verifies
+  that an unmatched event does not prevent a later valid redelivery.
 - Completion may reach the control observer before the worker records its
   fingerprint, causing its lease-checked write to fail. Subsequent
   already-advanced acknowledgement can leave deduplication metadata absent.
@@ -477,11 +489,12 @@ test and README; `tests/indexing-e2e/` test and README;
   index. A two-phase generation build and alias switch remain out of scope.
 - Worker leases fence PostgreSQL receipt/fingerprint writes, but cannot fence
   an S3 artifact write or Kafka publish already in flight after lease loss.
-  Attempts for the same input share an artifact key, so an in-flight stale
-  write can overwrite it. An in-flight stale completion can also reach the
-  indexer; external versioning does not distinguish attempts at the same
-  document version, for which the first index write wins. Full cross-store
-  stale-attempt fencing remains unresolved.
+  Processed artifact keys and completion IDs now include the job attempt, so
+  distinct attempts no longer intentionally share those identifiers. An
+  in-flight stale completion can still reach the indexer; external versioning
+  does not distinguish attempts at the same document version, for which the
+  first index write wins. Full cross-store stale-attempt fencing remains
+  unresolved.
   The live suite races two actual Python `PostgresStore` claims against
   PostgreSQL and checks the old token after reclaim, but does not run two
   concurrent Kafka worker processes. It kills a worker and forces its lease
@@ -668,3 +681,56 @@ requests, validation commands and operator recovery procedures.
   results and charts. `BENCHMARK_REPORT.md` summarizes the final smoke run.
 - `.github/workflows/ci.yml` and `PROJECT_STATUS.md` were updated. The
   downloaded dataset remains in the existing ignored downloads directory.
+
+## Comprehensive implementation and verification audit (2026-12-20)
+
+The source-backed audit and requested reports are:
+
+- [PROJECT_AUDIT_REPORT.md](PROJECT_AUDIT_REPORT.md) - 15-phase, service,
+  architecture, deployment and readiness assessment.
+- [FEATURE_COMPLETION_MATRIX.md](FEATURE_COMPLETION_MATRIX.md) - 37
+  evidence-backed capability groups and status counts.
+- [TEST_EXECUTION_REPORT.md](TEST_EXECUTION_REPORT.md) - current suite
+  outcomes, historical end-to-end evidence, skipped tests and validation.
+- [PERFORMANCE_AUDIT.md](PERFORMANCE_AUDIT.md) - measured results and
+  unavailable platform metrics.
+- [SECURITY_AUDIT.md](SECURITY_AUDIT.md) - severity-ranked risks and observed
+  controls.
+- [AMAZON_AGI_ALIGNMENT.md](AMAZON_AGI_ALIGNMENT.md) and
+  [RESUME_ACHIEVEMENTS.md](RESUME_ACHIEVEMENTS.md) - qualified technical
+  alignment and evidence-limited portfolio claims.
+- [REMAINING_TASKS.md](REMAINING_TASKS.md) - prioritized outstanding work and
+  scoring rubric.
+
+Current audit suite runs reported **181 passed, 6 skipped, 0 failed** across
+187 test results from the Java reactor, worker, RAG, embedding API, benchmark
+harness and OpenSearch initializer suites. Suite totals may overlap and are
+not a deduplicated unique-test count. The first Java run could not pull its
+configured MinIO test image; the complete reactor passed after rerunning with
+the locally available compatible Chainguard MinIO image. No tests were
+disabled or changed.
+
+All three documented Compose profiles passed configuration validation.
+Kubernetes local/RAG/observability overlays rendered and passed strict schema
+validation for 17/18/29 resources; Actionlint passed. The full Compose stack,
+Docker image builds, GitHub Actions, Kubernetes cluster and cloud deployment
+were not run in this audit. A prior end-to-end pipeline test passed once and
+is retained as historical evidence, not counted among the current suite
+totals.
+
+The only measured retrieval benchmark remains the incomplete 250-document,
+15-query SciFact smoke against the standalone educational in-memory Java
+BM25 library. Live platform endpoints were unavailable and
+`BENCHMARK_TOKEN` was not configured; no platform, cache, worker-scaling,
+failure-recovery or 100k benchmark is claimed. No resource-intensive
+benchmark or full-stack deployment was started.
+
+The overall implementation estimate is **78%**, MVP estimate **84%**,
+advanced/optional estimate **38%**, testing-plan completion **60%** and
+documentation completeness **80%**, using the explicit rubrics in
+[REMAINING_TASKS.md](REMAINING_TASKS.md). These are estimates, not coverage
+percentages. Portfolio readiness is **7/10** if positioned as an
+experimental local prototype. No verified Critical exploit was established;
+production remains blocked by single-tenant authorization, unresolved
+cross-store effects, historical dependency-scan findings, no completed
+generation migration, and absent HA/cloud/scale evidence.

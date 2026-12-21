@@ -218,10 +218,10 @@ Pin direct dependencies and container image digests before release. The baseline
 | Component | Pin | Rationale |
 |---|---|---|
 | Java | 21.0.x LTS | Project requirement |
-| Spring Boot | 3.5.7 | Java 21, stable Spring 6.2 baseline; use Boot dependency management |
-| Spring Kafka | managed by Boot 3.5.7 | Keep Kafka protocol and Spring APIs aligned |
-| PostgreSQL JDBC | managed by Boot 3.5.7 | Flyway migration support |
-| Flyway | managed by Boot 3.5.7 | PostgreSQL migrations |
+| Spring Boot | 3.5.16 | Java 21, Spring 6.2 baseline; selected dependency versions are overridden for security |
+| Spring Kafka | managed by Boot 3.5.16 | Keep Kafka protocol and Spring APIs aligned |
+| PostgreSQL JDBC | 42.7.12 | Security override for the Boot-managed JDBC driver |
+| Flyway | managed by Boot 3.5.16 | PostgreSQL migrations |
 | OpenSearch Java client | 2.19.0 if adopted | The implemented indexer uses the JDK HTTP client; 2.19.1 of the Java client does not exist in Maven Central |
 | OpenSearch server | 2.19.1 | Stable 2.x API; avoid mixing major versions |
 | Kafka | 3.8.0 / Confluent 7.8.0 | Spring Boot 3.5 compatibility; pin broker and clients together |
@@ -229,7 +229,7 @@ Pin direct dependencies and container image digests before release. The baseline
 | PostgreSQL | 16.6 | LTS-style operational baseline |
 | Testcontainers | 1.20.4 | JUnit 5 integration-test baseline |
 | Resilience4j | 2.2.0 | Spring-style circuit breaker/timeouts |
-| Micrometer | managed by Boot 3.5.7 | Prometheus registry |
+| Micrometer | managed by Boot 3.5.16 | Prometheus registry |
 | Python | 3.11.x | Broad wheel support for PDF and ML libraries |
 | FastAPI | 0.115.6 | Python API baseline |
 | Pydantic | 2.10.4 | Schema validation |

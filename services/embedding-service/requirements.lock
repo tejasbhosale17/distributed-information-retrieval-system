@@ -1,194 +1,153 @@
-annotated-types==0.8.0
+--extra-index-url https://download.pytorch.org/whl/cpu
+
+annotated-doc==0.0.7
     # via
-    #   -c services/embedding-service/requirements-ci.lock
-    #   pydantic
+    #   fastapi
+    #   typer
+annotated-types==0.8.0
+    # via pydantic
 anyio==4.16.0
     # via
-    #   -c services/embedding-service/requirements-ci.lock
+    #   fastapi
+    #   httpx
     #   starlette
 certifi==2026.11.20
     # via
-    #   -c services/embedding-service/requirements-ci.lock
-    #   requests
-charset-normalizer==3.5.3
-    # via
-    #   -c services/embedding-service/requirements-ci.lock
-    #   requests
+    #   httpcore
+    #   httpx
 click==8.5.1
     # via
-    #   -c services/embedding-service/requirements-ci.lock
+    #   huggingface-hub
     #   uvicorn
 cloudpickle==3.1.3
-    # via
-    #   -c services/embedding-service/requirements-ci.lock
-    #   joblib
-fastapi==0.115.6
-    # via
-    #   -c services/embedding-service/requirements-ci.lock
-    #   distributed-retrieval-embedding-service (services/embedding-service/pyproject.toml)
+    # via joblib
+fastapi==0.168.3
+    # via distributed-retrieval-embedding-service (pyproject.toml)
 filelock==4.7.0
     # via
-    #   -c services/embedding-service/requirements-ci.lock
     #   huggingface-hub
     #   torch
-    #   transformers
 fsspec==2026.9.0
     # via
-    #   -c services/embedding-service/requirements-ci.lock
     #   huggingface-hub
     #   torch
 h11==0.16.0
     # via
-    #   -c services/embedding-service/requirements-ci.lock
+    #   httpcore
     #   uvicorn
 hf-xet==1.8.2
+    # via huggingface-hub
+httpcore==1.0.9
+    # via httpx
+httpx==0.29.0
+    # via huggingface-hub
+huggingface-hub==1.33.0
     # via
-    #   -c services/embedding-service/requirements-ci.lock
-    #   huggingface-hub
-huggingface-hub==0.36.2
-    # via
-    #   -c services/embedding-service/requirements-ci.lock
     #   sentence-transformers
     #   tokenizers
     #   transformers
 idna==3.22
     # via
-    #   -c services/embedding-service/requirements-ci.lock
     #   anyio
-    #   requests
+    #   httpx
 jinja2==3.1.6
-    # via
-    #   -c services/embedding-service/requirements-ci.lock
-    #   torch
+    # via torch
 joblib==1.6.0
-    # via
-    #   -c services/embedding-service/requirements-ci.lock
-    #   scikit-learn
+    # via scikit-learn
+markdown-it-py==4.4.0
+    # via rich
 markupsafe==3.0.4
-    # via
-    #   -c services/embedding-service/requirements-ci.lock
-    #   jinja2
+    # via jinja2
+mdurl==0.1.2
+    # via markdown-it-py
 mpmath==1.3.0
-    # via
-    #   -c services/embedding-service/requirements-ci.lock
-    #   sympy
+    # via sympy
 narwhals==2.31.0
-    # via
-    #   -c services/embedding-service/requirements-ci.lock
-    #   scikit-learn
+    # via scikit-learn
 networkx==3.6.1
-    # via
-    #   -c services/embedding-service/requirements-ci.lock
-    #   torch
+    # via torch
 numpy==2.2.1
     # via
-    #   -c services/embedding-service/requirements-ci.lock
-    #   distributed-retrieval-embedding-service (services/embedding-service/pyproject.toml)
+    #   distributed-retrieval-embedding-service (pyproject.toml)
     #   scikit-learn
     #   scipy
+    #   sentence-transformers
     #   transformers
+opentelemetry-api==1.46.2
+    # via fastapi
 packaging==26.4
     # via
-    #   -c services/embedding-service/requirements-ci.lock
     #   huggingface-hub
     #   transformers
-pillow==13.0.0
-    # via
-    #   -c services/embedding-service/requirements-ci.lock
-    #   sentence-transformers
 prometheus-client==0.21.1
-    # via
-    #   -c services/embedding-service/requirements-ci.lock
-    #   distributed-retrieval-embedding-service (services/embedding-service/pyproject.toml)
+    # via distributed-retrieval-embedding-service (pyproject.toml)
 pydantic==2.14.4
     # via
-    #   -c services/embedding-service/requirements-ci.lock
     #   fastapi
+    #   typer
 pydantic-core==2.50.5
-    # via
-    #   -c services/embedding-service/requirements-ci.lock
-    #   pydantic
+    # via pydantic
+pygments==2.21.0
+    # via rich
 pyyaml==6.0.5
     # via
-    #   -c services/embedding-service/requirements-ci.lock
     #   huggingface-hub
     #   transformers
 regex==2026.12.19
-    # via
-    #   -c services/embedding-service/requirements-ci.lock
-    #   transformers
-requests==2.34.2
-    # via
-    #   -c services/embedding-service/requirements-ci.lock
-    #   huggingface-hub
-    #   transformers
+    # via transformers
+rich==15.0.0
+    # via typer
 safetensors==0.8.0
-    # via
-    #   -c services/embedding-service/requirements-ci.lock
-    #   transformers
+    # via transformers
 scikit-learn==1.9.1
-    # via
-    #   -c services/embedding-service/requirements-ci.lock
-    #   sentence-transformers
+    # via sentence-transformers
 scipy==1.17.1
     # via
-    #   -c services/embedding-service/requirements-ci.lock
     #   scikit-learn
     #   sentence-transformers
-sentence-transformers==3.3.1
-    # via
-    #   -c services/embedding-service/requirements-ci.lock
-    #   distributed-retrieval-embedding-service (services/embedding-service/pyproject.toml)
-starlette==0.41.3
-    # via
-    #   -c services/embedding-service/requirements-ci.lock
-    #   fastapi
-sympy==1.13.1
-    # via
-    #   -c services/embedding-service/requirements-ci.lock
-    #   torch
+sentence-transformers==5.6.0
+    # via distributed-retrieval-embedding-service (pyproject.toml)
+shellingham==1.5.4
+    # via typer
+starlette==1.11.2
+    # via fastapi
+sympy==1.14.0
+    # via torch
 threadpoolctl==3.8.0
-    # via
-    #   -c services/embedding-service/requirements-ci.lock
-    #   scikit-learn
+    # via scikit-learn
 tokenizers==0.22.2
+    # via transformers
+torch==2.13.0+cpu
     # via
-    #   -c services/embedding-service/requirements-ci.lock
-    #   transformers
-torch==2.5.1+cpu
-    # via
-    #   -c services/embedding-service/requirements-ci.lock
-    #   distributed-retrieval-embedding-service (services/embedding-service/pyproject.toml)
+    #   distributed-retrieval-embedding-service (pyproject.toml)
     #   sentence-transformers
 tqdm==4.70.2
     # via
-    #   -c services/embedding-service/requirements-ci.lock
     #   huggingface-hub
     #   sentence-transformers
     #   transformers
-transformers==4.57.6
-    # via
-    #   -c services/embedding-service/requirements-ci.lock
-    #   sentence-transformers
+transformers==5.10.4
+    # via sentence-transformers
+typer==0.29.5
+    # via transformers
 typing-extensions==4.16.0
     # via
-    #   -c services/embedding-service/requirements-ci.lock
     #   anyio
     #   fastapi
     #   huggingface-hub
+    #   opentelemetry-api
     #   pydantic
     #   pydantic-core
+    #   sentence-transformers
+    #   starlette
     #   torch
     #   typing-inspection
 typing-inspection==0.4.5
     # via
-    #   -c services/embedding-service/requirements-ci.lock
+    #   fastapi
     #   pydantic
-urllib3==2.8.1
-    # via
-    #   -c services/embedding-service/requirements-ci.lock
-    #   requests
 uvicorn==0.34.0
-    # via
-    #   -c services/embedding-service/requirements-ci.lock
-    #   distributed-retrieval-embedding-service (services/embedding-service/pyproject.toml)
+    # via distributed-retrieval-embedding-service (pyproject.toml)
+
+# The following packages are considered to be unsafe in a requirements file:
+# setuptools

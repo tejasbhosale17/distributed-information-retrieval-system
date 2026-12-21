@@ -1,6 +1,6 @@
 # Search service
 
-Standalone Java 21 / Spring Boot 3.5.7 Maven service. It searches the indexing
+Standalone Java 21 / Spring Boot 3.5.16 Maven service. It searches the indexing
 service's document-level mapping through `documents-read` and does not create
 or manage the index or aliases. The educational retrieval library is a
 test-only Maven dependency; the running service does not depend on it.

@@ -18,7 +18,7 @@ jobs:
       - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00
         with:
           distribution: temurin
-          java-version: '21.0.5+11'
+          java-version: '21.0.5'
           cache: maven
       - name: Build and test Java modules
         run: bash ./mvnw -B -ntp verify
@@ -30,14 +30,14 @@ jobs:
       - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00
         with:
           distribution: temurin
-          java-version: '21.0.5+11'
+          java-version: '21.0.5'
           cache: maven
       - name: Generate aggregate dependency SBOM
         run: bash ./mvnw -B -ntp package -DskipTests org.cyclonedx:cyclonedx-maven-plugin:2.9.1:makeAggregateBom -DincludeTestScope=false
       - name: Scan Java dependencies
-        uses: aquasecurity/trivy-action@915b19bbe73b92a6cf82a1bc12b087c9a19a5fe2
+        uses: aquasecurity/trivy-action@c1824fd6edce30d7ab345a9989de00bbd46ef284
         with:
-          version: v0.56.1
+          version: v0.69.1
           scan-type: sbom
           scan-ref: target/bom.json
           scanners: vuln
@@ -105,7 +105,7 @@ jobs:
       - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00
         with:
           distribution: temurin
-          java-version: '21.0.5+11'
+          java-version: '21.0.5'
       - name: Test benchmark harness
         run: python -m unittest discover -s benchmarks -p 'test_*.py' -v
       - name: Test OpenSearch initialization

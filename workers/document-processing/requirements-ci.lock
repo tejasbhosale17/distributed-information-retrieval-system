@@ -1,13 +1,13 @@
 aiokafka==0.12.0
-    # via distributed-retrieval-document-worker (workers/document-processing/pyproject.toml)
+    # via distributed-retrieval-document-worker (pyproject.toml)
 anyio==4.16.0
     # via httpx
 async-timeout==5.0.1
     # via aiokafka
 beautifulsoup4==4.12.3
-    # via distributed-retrieval-document-worker (workers/document-processing/pyproject.toml)
+    # via distributed-retrieval-document-worker (pyproject.toml)
 boto3==1.35.90
-    # via distributed-retrieval-document-worker (workers/document-processing/pyproject.toml)
+    # via distributed-retrieval-document-worker (pyproject.toml)
 botocore==1.35.99
     # via
     #   boto3
@@ -21,7 +21,7 @@ h11==0.16.0
 httpcore==1.0.9
     # via httpx
 httpx==0.28.1
-    # via distributed-retrieval-document-worker (workers/document-processing/pyproject.toml)
+    # via distributed-retrieval-document-worker (pyproject.toml)
 idna==3.22
     # via
     #   anyio
@@ -33,7 +33,7 @@ jmespath==1.1.0
     #   boto3
     #   botocore
 langdetect==1.0.9
-    # via distributed-retrieval-document-worker (workers/document-processing/pyproject.toml)
+    # via distributed-retrieval-document-worker (pyproject.toml)
 packaging==26.4
     # via
     #   aiokafka
@@ -41,19 +41,21 @@ packaging==26.4
 pluggy==1.7.0
     # via pytest
 prometheus-client==0.21.1
-    # via distributed-retrieval-document-worker (workers/document-processing/pyproject.toml)
+    # via distributed-retrieval-document-worker (pyproject.toml)
 psycopg==3.2.3
-    # via distributed-retrieval-document-worker (workers/document-processing/pyproject.toml)
+    # via distributed-retrieval-document-worker (pyproject.toml)
 psycopg-binary==3.2.3
     # via psycopg
-pypdf==5.1.0
-    # via distributed-retrieval-document-worker (workers/document-processing/pyproject.toml)
-pytest==8.3.4
+pygments==2.21.0
+    # via pytest
+pypdf==6.21.4
+    # via distributed-retrieval-document-worker (pyproject.toml)
+pytest==9.0.3
     # via
-    #   distributed-retrieval-document-worker (workers/document-processing/pyproject.toml)
+    #   distributed-retrieval-document-worker (pyproject.toml)
     #   pytest-asyncio
-pytest-asyncio==0.25.0
-    # via distributed-retrieval-document-worker (workers/document-processing/pyproject.toml)
+pytest-asyncio==1.5.0
+    # via distributed-retrieval-document-worker (pyproject.toml)
 python-dateutil==2.9.0.post0
     # via botocore
 s3transfer==0.10.4
@@ -62,12 +64,13 @@ six==1.17.0
     # via
     #   langdetect
     #   python-dateutil
-soupsieve==2.10
+soupsieve==4.0
     # via beautifulsoup4
 typing-extensions==4.16.0
     # via
     #   aiokafka
     #   anyio
     #   psycopg
+    #   pytest-asyncio
 urllib3==2.8.1
     # via botocore
