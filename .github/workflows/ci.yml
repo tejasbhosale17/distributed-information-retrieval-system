@@ -35,15 +35,12 @@ jobs:
       - name: Generate aggregate dependency SBOM
         run: bash ./mvnw -B -ntp package -DskipTests org.cyclonedx:cyclonedx-maven-plugin:2.9.1:makeAggregateBom -DincludeTestScope=false
       - name: Scan Java dependencies
-        uses: aquasecurity/trivy-action@c1824fd6edce30d7ab345a9989de00bbd46ef284
-        with:
-          version: v0.69.1
-          scan-type: sbom
-          scan-ref: target/bom.json
-          scanners: vuln
-          severity: HIGH,CRITICAL
-          exit-code: '1'
-          timeout: 20m
+        run: |
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE/target:/work:ro" \
+            aquasec/trivy@sha256:1c78ed1ef824ab8bb05b04359d186e4c1229d0b3e67005faacb54a7d71974f73 \
+            sbom --scanners vuln --severity HIGH,CRITICAL --exit-code 1 \
+            --timeout 20m /work/bom.json
 
   python:
     runs-on: ubuntu-24.04
